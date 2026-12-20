@@ -1,0 +1,37 @@
+"""All configuration comes from environment variables (12-factor). Local defaults need
+nothing installed; set the variables in .env (see .env.example) to switch to Huawei Cloud."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default)
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Storage: SQLite locally -> RDS for PostgreSQL on Huawei Cloud
+    database_url: str = field(default_factory=lambda: _env("DATABASE_URL", "sqlite:///./aqualeak.db"))
+    # Cache: in-memory locally -> DCS for Redis on Huawei Cloud (redis://:pwd@host:6379/0)
+    redis_url: str = field(default_factory=lambda: _env("REDIS_URL"))
+    # Notifications: console locally -> SMN (Simple Message Notification)
+    notify_mode: str = field(default_factory=lambda: _env("NOTIFY_MODE", "console"))
+    smn_region: str = field(default_factory=lambda: _env("SMN_REGION", "ap-southeast-1"))
+    smn_project_id: str = field(default_factory=lambda: _env("SMN_PROJECT_ID"))
+    smn_topic_urn: str = field(default_factory=lambda: _env("SMN_TOPIC_URN"))
+    hw_ak: str = field(default_factory=lambda: _env("HUAWEICLOUD_SDK_AK"))
+    hw_sk: str = field(default_factory=lambda: _env("HUAWEICLOUD_SDK_SK"))
+    # LLM for the ops agent: any OpenAI-compatible endpoint (ModelArts Studio MaaS)
+    llm_base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL"))
+    llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY"))
+    llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "deepseek-v3"))
+    # Demo map placement of the benchmark network (Sousse, Tunisia)
+    map_lat: float = field(default_factory=lambda: float(_env("MAP_LAT", "35.8256")))
+    map_lon: float = field(default_factory=lambda: float(_env("MAP_LON", "10.6084")))
+    district: str = field(default_factory=lambda: _env("DISTRICT_ID", "D1"))
+    start_time: str = field(default_factory=lambda: _env("START_TIME", "2027-01-11T00:00:00"))
+
+
+settings = Settings()

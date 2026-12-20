@@ -1,0 +1,142 @@
+"""AquaLeak API.  Run:  uvicorn middleware.app:app --reload   then open http://localhost:8000
+
+On Huawei Cloud the same container runs on ECS (or CCE); only .env changes.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from middleware import iot, notify
+from middleware.cache import cache
+from middleware.service import get_service
+
+app = FastAPI(title="AquaLeak API", version="0.1.0")
+FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
+
+
+class Frame(BaseModel):
+    district: str = "D1"
+    ts: datetime
+    pressures: dict[str, float] = Field(description="metres of water per station node")
+    flow_m3h: float
+
+
+class Feedback(BaseModel):
+    verdict: str = Field(pattern="^(confirmed|false_alarm|resolved)$")
+
+
+class WorkOrderIn(BaseModel):
+    alert_id: int
+    team: str = "Team A"
+    instructions: str = ""
+
+
+class ChatIn(BaseModel):
+    message: str
+    history: list[dict] = []
+
+
+@app.get("/api/health")
+def health():
+    svc = get_service()
+    return {"status": "ok", "stations": svc.pipe.sensors, "districts": list(svc.monitors)}
+
+
+@app.get("/api/network")
+def network():
+    return get_service().network()
+
+
+@app.post("/api/readings")
+def post_frame(f: Frame):
+    return get_service().ingest_frame(f.district, f.ts.replace(tzinfo=None), f.pressures, f.flow_m3h)
+
+
+@app.post("/iot/iotda")
+def iotda_push(msg: dict):
+    """Target of the IoTDA data-forwarding rule (HTTP push)."""
+    svc = get_service()
+    results = []
+    for r in iot.parse_iotda(msg):
+        frame = iot.add_reading(r, svc.pipe.sensors)
+        if frame:
+            results.append(svc.ingest_frame(frame["district"], frame["ts"], frame["pressures"], frame["flow_m3h"]))
+    return {"readings": len(results), "frames": results}
+
+
+@app.get("/api/stations")
+def stations():
+    svc = get_service()
+    latest = cache.get(f"latest:{svc.monitors and next(iter(svc.monitors)) or 'D1'}", {})
+    status = cache.get("stations", {})
+    return [{"node": n, "pressure_m": latest.get("pressures", {}).get(n), **status.get(f"AQ-{n}", {})}
+            for n in svc.pipe.sensors]
+
+
+@app.get("/api/alerts")
+def alerts(status: str | None = None, limit: int = 50):
+    return get_service().alerts(status, limit)
+
+
+@app.get("/api/alerts/{alert_id}")
+def alert(alert_id: int):
+    a = get_service().alert(alert_id)
+    if not a:
+        raise HTTPException(404, "alert not found")
+    return a
+
+
+@app.post("/api/alerts/{alert_id}/feedback")
+def feedback(alert_id: int, fb: Feedback):
+    try:
+        return get_service().feedback(alert_id, fb.verdict)
+    except KeyError:
+        raise HTTPException(404, "alert not found")
+
+
+@app.get("/api/isolate/{node}")
+def isolate(node: str):
+    return get_service().isolate(node)
+
+
+@app.get("/api/workorders")
+def work_orders():
+    return get_service().work_orders()
+
+
+@app.post("/api/workorders")
+def create_work_order(w: WorkOrderIn):
+    try:
+        return get_service().create_work_order(w.alert_id, w.team, w.instructions)
+    except KeyError:
+        raise HTTPException(404, "alert not found")
+
+
+@app.get("/api/series/{district}")
+def series(district: str, last: int = 96):
+    return get_service().series(district, last)
+
+
+@app.get("/api/kpis")
+def kpis():
+    return {**get_service().kpis(), "notifications": notify.SENT[-5:]}
+
+
+@app.post("/api/agent/chat")
+def agent_chat(c: ChatIn):
+    from agents.agent import OpsAgent
+    return OpsAgent().chat(c.message, c.history)
+
+
+if FRONTEND.exists():
+    app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
+
+    @app.get("/")
+    def index():
+        return FileResponse(FRONTEND / "index.html")
