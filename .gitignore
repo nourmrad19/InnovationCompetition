@@ -1,0 +1,8 @@
+dataset/raw/
+dataset/data/
+__pycache__/
+*.pyc
+.env
+.venv/
+*.db
+.pytest_cache/

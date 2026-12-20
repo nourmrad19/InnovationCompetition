@@ -1,0 +1,18 @@
+# Core (AI + dataset)
+numpy>=1.26
+pandas>=2.1
+wntr>=1.2          # EPANET hydraulic simulation
+scikit-learn>=1.4
+xgboost>=2.0
+joblib>=1.3
+# Middleware
+fastapi>=0.110
+uvicorn>=0.29
+sqlalchemy>=2.0
+httpx>=0.27
+# Optional cloud drivers (install on Huawei Cloud)
+# psycopg2-binary   # RDS for PostgreSQL
+# redis             # DCS for Redis
+# paho-mqtt         # IoTDA MQTT bridge
+# Tests
+pytest>=8
