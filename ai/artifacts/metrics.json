@@ -1,0 +1,171 @@
+{
+  "sensors": [
+    "31",
+    "16",
+    "13",
+    "22",
+    "18",
+    "30"
+  ],
+  "coverage_curve": [
+    0.29,
+    0.419,
+    0.548,
+    0.613,
+    0.645,
+    0.645
+  ],
+  "threshold": 0.7428,
+  "false_alarms_per_day": 0.0594,
+  "normal_test_days": 320.0,
+  "detection": {
+    "burst": {
+      "scenarios": 50,
+      "detection_rate": 0.7,
+      "median_delay_h": 0.5,
+      "by_size_m3h": {
+        "0-100": {
+          "n": 1,
+          "rate": 0.0
+        },
+        "100-200": {
+          "n": 8,
+          "rate": 0.25
+        },
+        "200-300": {
+          "n": 13,
+          "rate": 0.69
+        },
+        "300-700": {
+          "n": 28,
+          "rate": 0.86
+        }
+      }
+    },
+    "growing_leak": {
+      "scenarios": 50,
+      "detection_rate": 0.34,
+      "median_delay_h": 21.0,
+      "by_size_m3h": {
+        "0-100": {
+          "n": 1,
+          "rate": 0.0
+        },
+        "100-200": {
+          "n": 13,
+          "rate": 0.15
+        },
+        "200-300": {
+          "n": 9,
+          "rate": 0.33
+        },
+        "300-700": {
+          "n": 27,
+          "rate": 0.44
+        }
+      }
+    },
+    "background_leak": {
+      "scenarios": 50,
+      "detection_rate": 0.12,
+      "median_delay_h": 8.75,
+      "by_size_m3h": {
+        "0-100": {
+          "n": 50,
+          "rate": 0.12
+        }
+      }
+    },
+    "unusual_consumption": {
+      "scenarios": 50,
+      "detection_rate": 0.98,
+      "median_delay_h": 0.5,
+      "by_size_m3h": null
+    },
+    "operational_change": {
+      "scenarios": 50,
+      "detection_rate": 1.0,
+      "median_delay_h": 0.5,
+      "by_size_m3h": null
+    },
+    "sensor_fault": {
+      "scenarios": 50,
+      "detection_rate": 1.0,
+      "median_delay_h": 3.0,
+      "by_size_m3h": null
+    }
+  },
+  "classification": {
+    "n_events": 194,
+    "macro_f1_1h": 0.661,
+    "macro_f1_4h": 0.72,
+    "accuracy_4h": 0.83,
+    "confusion_4h": {
+      "labels": [
+        "burst",
+        "growing_leak",
+        "background_leak",
+        "unusual_consumption",
+        "operational_change",
+        "sensor_fault"
+      ],
+      "matrix": [
+        [
+          18,
+          7,
+          2,
+          4,
+          0,
+          0
+        ],
+        [
+          5,
+          10,
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          2,
+          0,
+          0,
+          0
+        ],
+        [
+          5,
+          3,
+          0,
+          36,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          1,
+          49,
+          0
+        ],
+        [
+          1,
+          1,
+          2,
+          0,
+          0,
+          46
+        ]
+      ]
+    }
+  },
+  "localization": {
+    "n_leaks": 46,
+    "top1": 0.609,
+    "top3": 0.826,
+    "median_pipe_distance_m": 0.0
+  },
+  "train_seconds": 36
+}

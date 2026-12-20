@@ -1,0 +1,64 @@
+{
+  "score_scales": [
+    2.232429027557373,
+    2.9691872596740723,
+    4.133023738861084
+  ],
+  "sensors": [
+    "31",
+    "16",
+    "13",
+    "22",
+    "18",
+    "30"
+  ],
+  "sensor_idx": [
+    29,
+    14,
+    11,
+    20,
+    16,
+    28
+  ],
+  "consecutive": 2,
+  "coverage_curve": [
+    0.2903225806451613,
+    0.41935483870967744,
+    0.5483870967741935,
+    0.6129032258064516,
+    0.6451612903225806,
+    0.6451612903225806
+  ],
+  "feature_names": [
+    "p_mean",
+    "p_min",
+    "p_spread",
+    "p_single",
+    "p_jump",
+    "p_slope",
+    "p_recovery",
+    "p_flat",
+    "p_spiky",
+    "p_zero",
+    "f_mean",
+    "f_max",
+    "f_jump",
+    "f_slope",
+    "f_recovery",
+    "p_per_flow",
+    "n_steps",
+    "f_step_ratio",
+    "p_step_ratio"
+  ],
+  "classes": [
+    "burst",
+    "growing_leak",
+    "background_leak",
+    "unusual_consumption",
+    "operational_change",
+    "sensor_fault"
+  ],
+  "timestep_min": 30,
+  "reference_days": 3,
+  "network": "Hanoi_CMH (LeakDB)"
+}

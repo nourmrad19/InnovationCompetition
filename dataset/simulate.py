@@ -65,8 +65,10 @@ def build(rng: np.random.Generator, cls: str | None):
     names = junction_names(wn)
     day = diurnal()
     level = rng.uniform(0.85, 1.10)                       # season / district demand level
-    week = np.ones(SIM_DAYS) + rng.normal(0, 0.03, SIM_DAYS)
-    mult = np.concatenate([day * w for w in week]) * level
+    # day-to-day demand level drifts smoothly (no artificial jump at midnight)
+    week = np.ones(SIM_DAYS + 1) + rng.normal(0, 0.03, SIM_DAYS + 1)
+    drift = np.interp(np.arange(T) / STEPS_PER_DAY, np.arange(SIM_DAYS + 1), week)
+    mult = np.tile(day, SIM_DAYS) * drift * level
     label = {"cls": cls or "normal", "onset": None, "node": None, "size_m3h": None, "detail": {}}
 
     onset = int(rng.integers(REFERENCE_DAYS * STEPS_PER_DAY + 4, (SIM_DAYS - 2) * STEPS_PER_DAY))
