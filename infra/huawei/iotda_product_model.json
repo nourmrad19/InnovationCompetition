@@ -1,0 +1,36 @@
+{
+  "name": "aqualeak_station",
+  "device_type": "WaterLeakStation",
+  "protocol_type": "MQTT",
+  "data_format": "json",
+  "manufacturer_name": "AquaLeak",
+  "industry": "Water",
+  "description": "AquaLeak pressure / flow / vibration station",
+  "service_capabilities": [
+    {
+      "service_id": "Hydraulics",
+      "service_type": "Hydraulics",
+      "description": "Minute statistics measured by the station",
+      "properties": [
+        {"property_name": "pressure_m", "data_type": "decimal", "unit": "m", "min": "0", "max": "120", "method": "R"},
+        {"property_name": "pressure_min_bar", "data_type": "decimal", "unit": "bar", "min": "0", "max": "12", "method": "R"},
+        {"property_name": "pressure_max_bar", "data_type": "decimal", "unit": "bar", "min": "0", "max": "12", "method": "R"},
+        {"property_name": "pressure_sd_bar", "data_type": "decimal", "unit": "bar", "min": "0", "max": "12", "method": "R"},
+        {"property_name": "max_drop_bar_s", "data_type": "decimal", "unit": "bar/s", "min": "-20", "max": "20", "method": "R"},
+        {"property_name": "flow_m3h", "data_type": "decimal", "unit": "m3/h", "min": "0", "max": "100000", "method": "R"},
+        {"property_name": "vibration", "data_type": "decimal", "unit": "m/s2", "min": "0", "max": "100", "method": "R"},
+        {"property_name": "battery_v", "data_type": "decimal", "unit": "V", "min": "0", "max": "5", "method": "R"},
+        {"property_name": "rssi_dbm", "data_type": "int", "unit": "dBm", "min": "-150", "max": "0", "method": "R"},
+        {"property_name": "temp_c", "data_type": "decimal", "unit": "C", "min": "-40", "max": "90", "method": "R"},
+        {"property_name": "msg_type", "data_type": "string", "max_length": 16, "method": "R"},
+        {"property_name": "node", "data_type": "string", "max_length": 16, "method": "R"}
+      ],
+      "commands": [
+        {"command_name": "set_config", "paras": [
+          {"para_name": "report_s", "data_type": "int", "min": "10", "max": "3600"},
+          {"para_name": "event_drop_bar_s", "data_type": "decimal", "min": "0.05", "max": "5"}
+        ]}
+      ]
+    }
+  ]
+}

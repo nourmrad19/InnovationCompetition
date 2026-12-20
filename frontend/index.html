@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AquaLeak - network monitoring</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="drop"></span>AquaLeak <small>District <b id="district">D1</b></small></div>
+  <div id="clock" class="muted"></div>
+</header>
+
+<section class="kpis">
+  <div class="kpi"><span id="k-open">-</span><label>Open alerts</label></div>
+  <div class="kpi crit"><span id="k-crit">-</span><label>Critical</label></div>
+  <div class="kpi"><span id="k-leaks">-</span><label>Confirmed leaks</label></div>
+  <div class="kpi"><span id="k-fa">-</span><label>False-alarm rate</label></div>
+  <div class="kpi"><span id="k-saved">-</span><label>Water saved (m³, est.)</label></div>
+  <div class="kpi"><span id="k-st">-</span><label>Stations</label></div>
+</section>
+
+<main>
+  <section class="card map-card"><h2>Network map</h2><div id="map"></div>
+    <p class="muted small" id="map-note"></p></section>
+
+  <section class="card alerts-card"><h2>Alerts</h2><ul id="alerts"></ul></section>
+
+  <section class="card chart-card"><h2>Inlet flow &amp; anomaly score <small class="muted">last 48 h</small></h2>
+    <div id="chart"></div></section>
+
+  <section class="card chat-card"><h2>Ops assistant</h2>
+    <div id="chat"></div>
+    <form id="chat-form"><input id="chat-in" placeholder="Ask: why was the last alert raised? / quelles vannes fermer ?" autocomplete="off">
+      <button>Send</button></form></section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 
 def _env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default)
+    return os.environ.get(name) or default   # an empty value in .env means: use the default
 
 
 @dataclass(frozen=True)

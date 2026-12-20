@@ -6,3 +6,10 @@ __pycache__/
 .venv/
 *.db
 .pytest_cache/
+
+firmware/**/secrets.h
+infra/huawei/terraform/.terraform/
+infra/huawei/terraform/*.tfstate*
+infra/huawei/terraform/*.tfplan
+infra/huawei/iotda_devices.json
+infra/huawei/terraform/terraform.tfvars

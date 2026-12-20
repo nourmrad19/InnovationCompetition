@@ -129,8 +129,8 @@ class OpsAgent:
             else:
                 txt = (f"Alert #{e['id']} is a {e['class'].replace('_', ' ')} ({e['priority']} priority), "
                        f"{e['confidence']:.0%} confidence. The AI saw {e['why']}: inlet flow "
-                       f"{ev['inlet_flow_change_pct']:+} %, mean pressure {ev['mean_pressure_change_m']:+} m over "
-                       f"{ev['hours_observed']} h. Most likely: {where}.")
+                       f"{ev['inlet_flow_change_pct']:+} %, mean pressure {ev['mean_pressure_change_m']:+} m in the first hours "
+                       f"(alert open for {ev['hours_observed']} h). Most likely: {where}.")
                 if e["confidence"] < 0.6:
                     txt += " Confidence is moderate: confirm on site before closing valves."
             return self._out(txt, trace)

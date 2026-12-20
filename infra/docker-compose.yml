@@ -1,0 +1,31 @@
+# Two ways to run the same image:
+#   Local, cloud-like (Postgres = RDS, Redis = DCS):
+#       docker compose -f infra/docker-compose.yml --profile local up --build api-local
+#   Huawei Cloud ECS (RDS / DCS / SMN / MaaS URLs in ../.env):
+#       docker compose -f infra/docker-compose.yml up -d --build api
+services:
+  api:
+    build: { context: .., dockerfile: infra/Dockerfile }
+    ports: ["8000:8000"]
+    env_file: [{ path: ../.env, required: false }]
+    restart: unless-stopped
+
+  api-local:
+    build: { context: .., dockerfile: infra/Dockerfile }
+    ports: ["8000:8000"]
+    env_file: [{ path: ../.env, required: false }]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://aqualeak:aqualeak@db:5432/aqualeak
+      REDIS_URL: redis://redis:6379/0
+    depends_on: [db, redis]
+    profiles: ["local"]
+  db:
+    image: postgres:14
+    environment: { POSTGRES_USER: aqualeak, POSTGRES_PASSWORD: aqualeak, POSTGRES_DB: aqualeak }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    profiles: ["local"]
+  redis:
+    image: redis:7-alpine
+    profiles: ["local"]
+volumes:
+  pgdata:

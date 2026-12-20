@@ -1,0 +1,64 @@
+# Moving AquaLeak to Huawei Cloud
+
+Everything runs locally with zero cloud accounts. Each local piece has a Huawei Cloud
+twin, and switching is **configuration, not code**: fill `.env` and redeploy.
+
+| Layer | Local (default) | Huawei Cloud | How to switch |
+|---|---|---|---|
+| Station data in | `POST /api/readings`, `middleware.replay` | **IoTDA** (MQTT devices + HTTP-push data forwarding to `/iot/iotda`) | `infra/huawei/iotda_setup.py --apply` |
+| History, alerts, work orders | SQLite file | **RDS for PostgreSQL** | `DATABASE_URL=postgresql+psycopg2://...` |
+| Live values, frame assembly | in-memory dict | **DCS for Redis** | `REDIS_URL=redis://:pwd@host:6379/0` |
+| Alerts to people | console log | **SMN** (SMS + e-mail topic) | `NOTIFY_MODE=smn`, `SMN_*` |
+| Ops agent brain | offline rule router | **ModelArts Studio (MaaS)**, OpenAI-compatible API | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` |
+| Model training | `python -m ai.train` | **ModelArts** notebook or training job | same script, data on OBS |
+| Datasets, raw data, artifacts | `dataset/raw`, `dataset/data` | **OBS** bucket | `obsutil cp -r` |
+| API + dashboard | `uvicorn` | **ECS** (Docker) or **CCE** | `infra/docker-compose.yml` |
+| Infrastructure | - | VPC, RDS, DCS, SMN, ECS, EIP | `infra/huawei/terraform` |
+| Coding / deploy assistant | - | **CodeArts Agent** + Huawei Cloud Skills | `agents/skills/*` |
+
+## Free tier first
+
+- Huawei Cloud gives each new account free trial packages (ECS, RDS, and others). Each product's
+  trial can be used **once**. When a trial ends or its quota runs out, normal pay-per-use prices apply.
+  Check what your account has under *Billing Center > Free Packages* before creating anything.
+  Free packages are offered only in some regions (for example CN-Hong Kong, AP-Bangkok,
+  AP-Singapore, AF-Johannesburg). This repo defaults to `ap-southeast-1`; change it if your free package is elsewhere.
+- For the competition demo, keep the smallest sizes: 1 small ECS, the smallest RDS PostgreSQL
+  flavor offered as a trial, DCS Redis 128 MB single node, a few IoTDA devices.
+- ModelArts: train on the free CPU notebook flavor (training takes ~1 min on 2 CPUs).
+- **Delete everything after the demo**: `terraform destroy`.
+
+## Step by step
+
+1. **Account + keys.** Create an IAM user for the team and an access key (AK/SK).
+   Install KooCLI (`hcloud`) and run `hcloud configure init`. Never commit keys; use `.env`.
+2. **Dataset on OBS.** Create a bucket `aqualeak-<team>`, then
+   `python -m dataset.fetch && python -m dataset.simulate` and
+   `obsutil cp -r dataset/ obs://aqualeak-<team>/dataset/`.
+3. **Train on ModelArts.** Open a CPU notebook, clone the repo, `pip install -r requirements.txt`,
+   run `python -m ai.train && python -m ai.evaluate_leakdb && python -m ai.report`.
+   Copy `ai/artifacts/` back to the repo (or to OBS). Take screenshots for the form (Question 2).
+4. **Infrastructure.** `cd infra/huawei/terraform`, set `db_password` / `redis_password`
+   (`terraform.tfvars`, git-ignored), pick trial flavors, then `terraform plan` -> review -> `terraform apply`.
+   Or ask CodeArts Agent: *"Onboard district sousse-d1"* - the `aqualeak-deploy` skill runs the same steps
+   and checks RDS/DCS with the official `huawei-cloud-rds-*` / DCS skills.
+5. **`.env` on the ECS.** Copy `.env.example`, fill `DATABASE_URL`, `REDIS_URL`, `SMN_TOPIC_URN` from
+   `terraform output`, and the MaaS key.
+6. **Run the API.** On the ECS: `git clone ... && docker compose -f infra/docker-compose.yml up -d --build api`.
+   Check `http://<eip>:8000/api/health`.
+7. **IoTDA.** `python infra/huawei/iotda_setup.py --api-url http://<eip>:8000 --apply`, then activate the
+   data-forwarding rule in the console. Flash the ESP32s with `firmware/` (fill `secrets.h`).
+8. **SMN.** In the SMN console, add subscriptions to the topic (on-call phone via SMS, team e-mail) and confirm them.
+9. **MaaS.** In ModelArts Studio, enable a chat model and create an API key; set `LLM_*` in `.env`;
+   restart the API. Ask the dashboard assistant *"why was the last alert raised?"*: the reply now
+   says `mode: llm`, and the tools it called are listed under it.
+10. **Smoke test from your laptop:** `python -m middleware.replay --cls burst --url http://<eip>:8000 --iotda`
+    -> a critical alert on the dashboard and an SMS.
+
+## Things to check yourself (they change often)
+
+- Exact flavor names and trial availability per region (`hcloud RDS ListFlavors`, console).
+- Which MaaS models support tool calling in your region (the agent falls back to offline mode if not).
+- IoTDA endpoint hostnames: console > IoTDA > Overview > Access Details.
+- The Terraform provider version: the attribute names here follow `huaweicloud/huaweicloud` >= 1.60.
+  Run `terraform validate` and `terraform plan` before any `apply`.

@@ -167,8 +167,9 @@ class DistrictMonitor:
         out = self.pipe.classify(feats)
         self.event.update(out, step=t, window_steps=H, score=round(s, 3),
                           priority=PRIORITY[out["cls"]],
-                          flow_change_pct=round(float(rf[win].mean()), 1),
-                          pressure_change_m=round(float(rp[win].mean()), 2))
+                          # first 4 h after the alarm: what an operator wants to know
+                          flow_change_pct=round(float(rf[a:a + min(H, 8)].mean()), 1),
+                          pressure_change_m=round(float(rp[a:a + min(H, 8)].mean()), 2))
         self.event["candidates"] = self.pipe.localize(rp[win]) if out["cls"] in LEAK_CLASSES else []
         if out["cls"] == "sensor_fault":
             k = int(np.abs(rp[win].mean(0)).argmax())
