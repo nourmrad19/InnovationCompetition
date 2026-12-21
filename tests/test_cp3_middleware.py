@@ -111,3 +111,38 @@ def test_network_health_and_water_lost(client, burst_run):
     assert 0 <= h["score"] <= 100 and h["level"] in ("bon", "surveillé", "dégradé")
     k = client.get("/api/kpis").json()
     assert k["health"]["score"] == h["score"] and k["water_lost_open_m3"] >= 0
+
+
+def test_live_event_with_siren_for_burst(client, burst_run):
+    ev = client.get("/api/events?after=0").json()
+    alerts = [e for e in ev["events"] if e["type"] == "alert"]
+    assert alerts and ev["last"] >= alerts[-1]["seq"]
+    burst = [e for e in alerts if e["alert"]["cls"] == "burst"]
+    assert burst and burst[0]["siren"] == "burst" and burst[0]["why"] in ("new", "escalated")
+    assert client.get(f"/api/events?after={ev['last']}").json()["events"] == []
+
+
+def test_leak_zone_context(client, burst_run):
+    aid = burst_run[1][0]["id"]
+    c = client.get(f"/api/alerts/{aid}/context").json()
+    assert c["alert"]["id"] == aid and c["leak"]["node"] and c["leak"]["est_size_m3h"] > 0
+    assert c["zone"] and c["zone"][0]["pipes"] and c["isolation"]["close_pipes"]
+    st = c["stations"]
+    assert len(st) == 6 and st[0]["distance_m"] <= st[-1]["distance_m"]
+    assert all(s["pressure_m"] is not None for s in st)
+    assert c["flow"]["now_m3h"] > 0 and c["score"]["threshold"] > 0
+    assert len(c["series"]["ts"]) > 48 and len(c["series"]["pressures"]) == 3
+    assert {h["id"] for h in c["huawei"]} == {"iotda", "dcs", "modelarts", "rds", "smn", "maas"}
+    assert sum(c["classification"].values()) > 0.99
+    assert client.get("/api/alerts/99999/context").status_code == 404
+
+
+def test_iotda_telemetry_kept_for_popup():
+    fr = {"district": "D1", "ts": "2027-02-01T10:00:00", "pressures": {"31": 50.0}, "flow_m3h": 4000.0,
+          "telemetry": {"31": {"vibration": 0.42, "max_drop_bar_s": -1.2, "battery_v": 3.8, "rssi_dbm": -101, "temp_c": 21.0}}}
+    for m in iotda_messages(fr):
+        for r in iot.parse_iotda(m):
+            iot.add_reading(r, ["31"], district="T3")
+    from middleware.cache import cache
+    assert cache.get("stations")["AQ-31"]["vibration"] == 0.42
+    assert cache.get("telemetry:AQ-31")[-1]["max_drop_bar_s"] == -1.2

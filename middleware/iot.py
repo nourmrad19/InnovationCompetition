@@ -68,12 +68,21 @@ def add_reading(reading: dict, stations: list[str], district: str | None = None)
     return None
 
 
+TELEMETRY = ("pressure_m", "pressure_min_bar", "pressure_max_bar", "pressure_sd_bar", "max_drop_bar_s",
+             "flow_m3h", "vibration", "battery_v", "rssi_dbm", "temp_c", "msg_type")
+HISTORY = 336           # readings kept per device (7 days at 30 min) - enough to cover an event from its start
+
+
 def _status(r: dict) -> None:
-    keys = ("battery_v", "rssi_dbm", "temp_c")
+    """Latest telemetry of each device + a short history (cache: memory or DCS for Redis)."""
+    props = {k: r[k] for k in TELEMETRY if k in r}
     st = cache.get("stations", {})
-    st[r["device"]] = {**st.get(r["device"], {}), "last_seen": r["ts"], "source": "iotda",
-                       **{k: r[k] for k in keys if k in r}}
+    st[r["device"]] = {**st.get(r["device"], {}), "last_seen": r["ts"], "source": "iotda", **props}
     cache.set("stations", st)
+    key = f"telemetry:{r['device']}"
+    hist = cache.get(key, [])
+    hist.append({"ts": r["ts"], **props})
+    cache.set(key, hist[-HISTORY:])
 
 
 def touch(pressures: dict, ts: datetime, source: str = "api") -> None:

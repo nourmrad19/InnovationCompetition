@@ -55,6 +55,19 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
 10. **Smoke test from your laptop:** `python -m middleware.replay --cls burst --url http://<eip>:8000 --iotda`
     -> a critical alert on the dashboard and an SMS.
 
+## Live alerts and siren
+
+New leak or burst alerts are pushed to every open dashboard through Server-Sent Events (`GET /api/stream`,
+polling fallback `GET /api/events`). Events live in the shared cache, so with **DCS for Redis** every API instance
+(several ECS or CCE pods behind ELB) sends the same events. Behind ELB or Nginx keep the idle timeout above 30 s
+and disable response buffering for `/api/stream` (the API already sends `X-Accel-Buffering: no` and a keep-alive
+every 15 s). The siren itself is generated in the browser: click "Sirène coupée" once to switch it on.
+SMN still sends the SMS / e-mail to the on-call technician at the same moment.
+
+Clicking the leak zone (or "Détails" on an alert) calls `GET /api/alerts/{id}/context`: sensor values from IoTDA
+(pressure min/max/sd, fastest drop, vibration, battery, signal, temperature), flow vs normal, model outputs,
+isolation plan, notifications, and the Huawei Cloud chain of that alert.
+
 ## Proof on the dashboard
 
 The **Huawei Cloud** tab of the dashboard (`GET /api/system`) shows, for each service, whether the running

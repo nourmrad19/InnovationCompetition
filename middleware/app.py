@@ -8,11 +8,14 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+import asyncio
+import json
+
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from middleware import iot, notify
+from middleware import events, iot, notify
 from middleware.cache import cache
 from middleware.service import get_service
 
@@ -107,6 +110,40 @@ def alert(alert_id: int):
     if not a:
         raise HTTPException(404, "alert not found")
     return a
+
+
+@app.get("/api/alerts/{alert_id}/context")
+def alert_context(alert_id: int):
+    """Everything for the leak-zone pop-up: sensors, flow, model outputs, isolation, Huawei trace."""
+    try:
+        return get_service().alert_context(alert_id)
+    except KeyError:
+        raise HTTPException(404, "alert not found")
+
+
+@app.get("/api/events")
+def list_events(after: int = 0):
+    """Polling fallback for the live stream."""
+    return {"last": events.last_seq(), "events": events.since(after)}
+
+
+@app.get("/api/stream")
+async def stream(after: int | None = None):
+    """Server-Sent Events: new alerts are pushed to every open dashboard (siren)."""
+    async def gen():
+        seq = events.last_seq() if after is None else after
+        yield f"event: hello\ndata: {json.dumps({'last': seq})}\n\n"
+        beat = 0
+        while True:
+            for ev in events.since(seq):
+                seq = ev["seq"]
+                yield f"id: {seq}\nevent: {ev['type']}\ndata: {json.dumps(ev, default=str)}\n\n"
+            beat += 1
+            if beat % 15 == 0:
+                yield ": keep-alive\n\n"
+            await asyncio.sleep(1)
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/alerts/{alert_id}/feedback")

@@ -87,9 +87,16 @@ async function initMaps() {
 
 function drawCandidates(m, a) {
   m.cands.clearLayers();
-  (a?.details.candidates || []).forEach((c, i) => L.circle(pos[c.node], {radius:170 - i * 40, color:PRIO_COL[a.priority] || "#d63031",
-    weight:2, fillOpacity:.22 - i * .06}).bindTooltip(`n°${i + 1} · nœud ${c.node} · ${(c.score * 100).toFixed(0)} % · ~${c.est_size_m3h} m³/h`)
-    .on("click", () => m === maps.valves ? pickNode(c.node) : showIsolation(c.node)).addTo(m.cands));
+  const cands = a?.details.candidates || [];
+  cands.forEach((c, i) => L.circle(pos[c.node], {radius:170 - i * 40, color:PRIO_COL[a.priority] || "#d63031",
+    weight:2, fillOpacity:.22 - i * .06}).bindTooltip(`n°${i + 1} · nœud ${c.node} · ${(c.score * 100).toFixed(0)} % · ~${c.est_size_m3h} m³/h
+    <br><b>Cliquer pour le détail de la zone</b>`)
+    .on("click", () => m === maps.valves ? pickNode(c.node) : openZone(a.id)).addTo(m.cands));
+  // pulsing marker on the most likely leak point of an active leak
+  if (cands[0] && LEAKS.includes(a.cls) && ["open", "confirmed"].includes(a.status) && m === maps.sup)
+    L.marker(pos[cands[0].node], {icon:L.divIcon({className:"leak-pulse", iconSize:[22, 22],
+      html:`<span class="p1"></span><span class="p2"></span><svg viewBox="0 0 24 24"><use href="#i-drop"/></svg>`}), zIndexOffset:1000})
+      .bindTooltip(`${CLS[a.cls]} probable ici · cliquer pour le détail`).on("click", () => openZone(a.id)).addTo(m.cands);
 }
 
 function drawIso(m, iso, closed = null) {
@@ -212,11 +219,13 @@ async function loadAlerts() {
       <div class="actions">
         <button data-v="confirmed">Confirmer</button><button data-v="false_alarm">Fausse alerte</button>
         <button data-v="resolved">Résolue</button>
-        ${lead ? `<button data-iso="${esc(lead.node)}" class="primary">Isoler</button>` : ""}<button data-ask="1">Expliquer</button></div>`;
+        ${lead ? `<button data-iso="${esc(lead.node)}" class="primary">Isoler</button>` : ""}<button data-zone="1">Détails</button>
+        <button data-ask="1">Expliquer</button></div>`;
     li.onclick = (e) => {
       const b = e.target.closest("button");
       if (b?.dataset.v) return post(`/api/alerts/${a.id}/feedback`, {verdict:b.dataset.v}).then(refresh);
       if (b?.dataset.iso) { drawCandidates(maps.sup, a); return showIsolation(b.dataset.iso); }
+      if (b?.dataset.zone) return openZone(a.id);
       if (b?.dataset.ask) { openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
       selected = a.id; drawCandidates(maps.sup, a); clearIso(maps.sup); loadAlerts();
     };
@@ -360,6 +369,212 @@ async function ask(q) {
 }
 $("chat-form").onsubmit = (e) => { e.preventDefault(); const i = $("chat-in"); if (i.value.trim()) ask(i.value.trim()); i.value = ""; };
 
+// ---------------------------------------------------------------- live alerts + siren
+let audio = null, sirenOn = false, sirenTimer = null, alarmAlert = null;
+try { sirenOn = localStorage.getItem("sabil-siren") === "1"; } catch (e) {}
+
+function setSirenBtn() {
+  $("siren-btn").className = "siren-btn " + (sirenOn ? "on" : "off");
+  $("siren-btn").textContent = sirenOn ? "🔔 Sirène activée" : "🔇 Sirène coupée";
+}
+$("siren-btn").onclick = () => {
+  sirenOn = !sirenOn;
+  try { localStorage.setItem("sabil-siren", sirenOn ? "1" : "0"); } catch (e) {}
+  if (sirenOn) { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); beep(); }
+  else stopSiren();
+  setSirenBtn();
+};
+
+function beep() {            // short test tone when the siren is switched on
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + .15);
+}
+
+function playSiren(kind) {
+  if (!sirenOn) return;
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  stopSiren();
+  const fast = kind === "burst";                     // burst: fast wail; slow leak: slower two-tone
+  const cycle = fast ? .55 : 1.1, until = audio.currentTime + (fast ? 30 : 12);
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = "sawtooth"; g.gain.value = .07; o.connect(g).connect(audio.destination);
+  for (let t = audio.currentTime; t < until; t += cycle) {
+    o.frequency.setValueAtTime(fast ? 650 : 520, t);
+    o.frequency.linearRampToValueAtTime(fast ? 1350 : 780, t + cycle / 2);
+    o.frequency.linearRampToValueAtTime(fast ? 650 : 520, t + cycle);
+  }
+  o.start(); o.stop(until);
+  sirenTimer = {o, g};
+}
+function stopSiren() { if (sirenTimer) { try { sirenTimer.o.stop(); } catch (e) {} sirenTimer = null; } }
+
+function showAlarm(ev) {
+  const a = ev.alert;
+  alarmAlert = a;
+  const lead = (a.details.candidates || [])[0];
+  $("alarm").className = "alarm " + (ev.siren === "burst" ? "burst" : "leak");
+  $("alarm-title").textContent = (ev.siren === "burst" ? "CASSE DÉTECTÉE" : CLS[a.cls].toUpperCase() + " DÉTECTÉE") +
+    (ev.why === "escalated" ? " (aggravation)" : "");
+  $("alarm-sub").textContent = `Alerte n°${a.id} · ${PRIO[a.priority]} · confiance ${(a.confidence * 100).toFixed(0)} %` +
+    (lead ? ` · zone : nœud ${lead.node}, ~${lead.est_size_m3h} m³/h` : "") + ` · ${fmtTs(a.opened_at)}`;
+  playSiren(ev.siren);
+  if (window.Notification && Notification.permission === "granted")
+    new Notification("SABIL · " + $("alarm-title").textContent, {body:$("alarm-sub").textContent, icon:"/static/img/favicon.png"});
+  refresh();
+}
+$("alarm-open").onclick = () => { stopSiren(); if (alarmAlert) { go("sup"); openZone(alarmAlert.id); } $("alarm").classList.add("hidden"); };
+$("alarm-mute").onclick = stopSiren;
+$("alarm-close").onclick = () => { stopSiren(); $("alarm").classList.add("hidden"); };
+
+function onLiveEvent(ev) {
+  if (ev.type === "alert" && ev.siren) showAlarm(ev);
+  else if (ev.type === "alert") refresh();
+}
+
+let lastSeq = null;
+function connectStream() {
+  if (!window.EventSource) return pollEvents();
+  const es = new EventSource(API + "/api/stream" + (lastSeq != null ? `?after=${lastSeq}` : ""));
+  es.addEventListener("hello", e => { if (lastSeq == null) lastSeq = JSON.parse(e.data).last; });
+  es.addEventListener("alert", e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
+  es.onerror = () => { es.close(); setTimeout(connectStream, 3000); };
+}
+async function pollEvents() {         // fallback when the browser or a proxy blocks SSE
+  try {
+    const r = await get(`/api/events?after=${lastSeq ?? 0}`);
+    if (lastSeq == null) lastSeq = r.last; else r.events.forEach(ev => { lastSeq = ev.seq; onLiveEvent(ev); });
+  } catch (e) {}
+  setTimeout(pollEvents, 3000);
+}
+
+// ---------------------------------------------------------------- leak-zone pop-up
+const fmt = (v, d = 1, u = "") => v == null ? "<span class='muted'>-</span>" : num(v, d) + (u ? " " + u : "");
+const signed = (v, d = 1, u = "") => v == null ? "<span class='muted'>-</span>" :
+  `<span class="${v < 0 ? "neg" : v > 0 ? "pos" : ""}">${v > 0 ? "+" : ""}${num(v, d)}${u ? " " + u : ""}</span>`;
+let zoneId = null;
+
+async function openZone(id) {
+  zoneId = id;
+  const c = await get(`/api/alerts/${id}/context`);
+  const a = c.alert, lead = c.zone[0];
+  $("zone").classList.remove("hidden");
+  $("z-head").className = "zone-head " + a.priority;
+  $("z-head").innerHTML = `<svg class="ic big"><use href="#i-drop"/></svg>
+    <div><div class="z-kicker">Alerte n°${a.id} · ${PRIO[a.priority]} · ${STATUS[a.status]}</div>
+      <h2>${CLS[a.cls] || a.cls}${c.leak.node ? ` · nœud ${esc(c.leak.node)}` : ""}</h2>
+      <div class="small">Début ${fmtTs(a.opened_at)} · depuis ${fmt(c.duration_h, 1, "h")} · confiance ${(a.confidence * 100).toFixed(0)} %</div></div>
+    <button id="z-close" class="ghost">✕</button>`;
+  $("z-close").onclick = closeZone;
+
+  const kpi = (v, l, cls = "") => `<div class="zk ${cls}"><b>${v}</b><span>${l}</span></div>`;
+  const near = c.stations.filter(s => s.distance_m != null).slice(0, 3);
+  const vals = (k) => c.stations.map(s => s[k]).filter(v => v != null);
+  const maxVib = vals("peak_vibration").length ? Math.max(...vals("peak_vibration")) : null;
+  const minDrop = vals("peak_drop_bar_s").length ? Math.min(...vals("peak_drop_bar_s")) : null;
+  const probs = Object.entries(c.classification).sort((x, y) => y[1] - x[1]);
+
+  $("z-body").innerHTML = `
+    <div class="zks">
+      ${kpi(fmt(c.leak.est_size_m3h, 0), "m³/h de fuite estimés", "red")}
+      ${kpi(c.leak.water_lost_m3 != null ? int(c.leak.water_lost_m3) : "-", "m³ perdus depuis le début", "red")}
+      ${kpi(signed(c.flow.change_pct, 1, "%"), "débit d'entrée vs normal")}
+      ${kpi(near[0] ? signed(near[0].delta_m, 1, "m") : "-", `pression à ${near[0]?.station || "-"} vs normal`)}
+      ${kpi(fmt(c.score.now, 2) + ` <small>/ ${num(c.score.threshold, 2)}</small>`, "score d'anomalie / seuil")}
+      ${kpi(fmt(maxVib, 2, "m/s²"), "vibration max depuis le début")}
+      ${kpi(fmt(minDrop, 2, "bar/s"), "chute de pression la plus brutale")}
+      ${kpi(c.isolation ? c.isolation.close_pipes.length : "-", "vannes à fermer")}
+    </div>
+
+    <div class="zgrid">
+      <section><h3>Débit d'entrée et score d'anomalie</h3><div id="z-ch-flow" class="zch"></div></section>
+      <section><h3>Pression des 3 stations les plus proches</h3><div id="z-ch-p" class="zch"></div></section>
+    </div>
+
+    <section><h3>Mesures des capteurs <small>triées par distance à la fuite · reçues via IoTDA</small></h3>
+      <div class="tbl-wrap"><table class="tbl ztbl"><thead><tr><th>Station</th><th>Distance</th><th>Pression</th><th>Normale</th><th>Écart</th>
+        <th>Min / max</th><th>Écart-type</th><th>Chute max*</th><th>Vibration</th><th>Vib. max*</th><th>Batterie</th><th>Signal</th><th>Temp.</th><th>Message</th><th>Dernière mesure</th></tr></thead>
+      <tbody>${c.stations.map((s, i) => `<tr class="${i < 3 ? "near" : ""}">
+        <td><b>${s.station}</b></td><td>${s.distance_m != null ? int(s.distance_m) + " m" : "-"}</td>
+        <td>${fmt(s.pressure_m, 1, "m")}</td><td class="muted">${fmt(s.pressure_normal_m, 1, "m")}</td><td>${signed(s.delta_m, 1, "m")}</td>
+        <td>${s.pressure_min_bar != null ? num(s.pressure_min_bar, 2) + " / " + num(s.pressure_max_bar, 2) + " bar" : "-"}</td>
+        <td>${fmt(s.pressure_sd_bar, 3, "bar")}</td><td class="${(s.peak_drop_bar_s ?? 0) < -0.5 ? "neg b" : ""}">${fmt(s.peak_drop_bar_s, 2, "bar/s")}</td>
+        <td class="${(s.vibration ?? 0) > 0.2 ? "neg b" : ""}">${fmt(s.vibration, 2, "m/s²")}</td>
+        <td class="${(s.peak_vibration ?? 0) > 0.2 ? "neg b" : ""}">${fmt(s.peak_vibration, 2, "m/s²")}</td>
+        <td>${fmt(s.battery_v, 2, "V")}</td><td>${s.rssi_dbm != null ? s.rssi_dbm + " dBm" : "-"}</td><td>${fmt(s.temp_c, 1, "°C")}</td>
+        <td>${s.msg_type === "event" ? '<span class="tag s-open">événement</span>' : s.msg_type ? "normal" : "-"}</td>
+        <td class="small">${fmtTs(s.last_seen)} ${s.source === "iotda" ? "· IoTDA" : s.source === "api" ? "· API" : ""}</td></tr>`).join("")}</tbody></table></div>
+      <p class="small muted">* valeur extrême depuis le début de l'événement (historique gardé dans le cache DCS). Les autres colonnes : dernière mesure.</p>
+      ${c.stations.every(s => s.vibration == null) ? '<p class="small muted">Vibration, chute de pression, batterie et température arrivent avec les messages IoTDA des stations (replay : option <code>--iotda</code>).</p>' : ""}
+    </section>
+
+    <div class="zgrid">
+      <section><h3>Ce que dit l'IA <small>classification</small></h3>
+        ${probs.map(([k, v]) => `<div class="pb"><span>${CLS[k] || k}</span><i><b style="width:${(v * 100).toFixed(0)}%"></b></i><em>${(v * 100).toFixed(0)} %</em></div>`).join("")}
+        <h3 class="mt">Localisation <small>tronçons candidats</small></h3>
+        ${c.zone.map((z, i) => `<div class="cand"><b>n°${i + 1} · nœud ${esc(z.node)}</b> <span class="muted">${(z.score * 100).toFixed(0)} % · ~${z.est_size_m3h} m³/h</span>
+          <div class="small muted">Conduites : ${z.pipes.map(p => `${esc(p.id)} (Ø${p.diameter_mm} mm, ${p.length_m} m)`).join(" · ")}</div></div>`).join("") || '<p class="muted small">Pas de localisation pour ce type d\'événement.</p>'}
+        <p class="small muted">Premières 4 h : débit ${signed(c.flow.first_4h_change_pct, 1, "%")}, pression ${signed(c.flow.first_4h_pressure_change_m, 2, "m")}.</p>
+      </section>
+      <section><h3>Isolement</h3>
+        ${c.isolation ? `<p>Fermer les vannes des conduites <b>${c.isolation.close_pipes.map(esc).join(", ")}</b>.</p>
+          <p>${c.isolation.nodes_without_water.length} nœud(s) privé(s) d'eau, ≈ <b>${num(c.isolation.demand_cut_m3h)} m³/h</b> de demande coupée.</p>`
+          : '<p class="muted small">Pas de plan d\'isolement pour cet événement.</p>'}
+        <h3 class="mt">Interventions et notifications</h3>
+        <ul class="plain small">${(a.work_orders || []).map(w => `<li>Ordre de travail n°${w.id} · ${esc(w.team)} · ${w.status === "done" ? "terminé" : w.status === "on_site" ? "sur place" : "assigné"}</li>`).join("")}
+          ${c.notifications.map(n => `<li>${n.channel === "smn" ? "SMS / e-mail SMN" : "Notification (console locale)"} · ${fmtTs(n.at)} · ${esc(n.subject)}</li>`).join("")
+          || (a.work_orders?.length ? "" : '<li class="muted">Aucune pour l\'instant.</li>')}</ul>
+      </section>
+    </div>
+
+    <section><h3>Chaîne Huawei Cloud de cette alerte</h3>
+      <div class="hwchain">${c.huawei.map(h => `<div class="hwstep ${h.cloud ? "on" : ""}"><div class="row"><b>${esc(h.short || h.name)}</b>
+        <span class="tag ${h.cloud ? "hw-on" : ""}">${h.cloud ? "Huawei Cloud" : "Local"}</span></div>
+        <div class="small">${esc(h.what)}</div><div class="small muted">${esc(h.detail)}</div></div>`).join('<i class="arr">→</i>')}</div>
+    </section>
+
+    <div class="zactions">
+      ${a.status === "open" ? '<button data-za="confirm">Confirmer la fuite</button><button data-za="false">Fausse alerte</button>' : ""}
+      ${c.isolation ? '<button data-za="valves" class="primary">Préparer la manœuvre des vannes</button>' : ""}
+      <button data-za="wo">Créer un ordre de travail</button>
+      <button data-za="ask">Expliquer (assistant)</button>
+      <button data-za="map">Voir sur la carte</button>
+    </div>`;
+
+  const x = c.series.ts.map(t => t.slice(5, 16).replace("T", " "));
+  const onset = c.series.onset.slice(5, 16).replace("T", " ");
+  const onsetX = x.find(t => t >= onset);
+  const mark = onsetX ? {symbol:"none", data:[{xAxis:onsetX}], lineStyle:{color:"#d63031", type:"solid", width:2},
+    label:{formatter:"début", color:"#d63031", position:"insideStartTop"}} : undefined;
+  chart("z-ch-flow").setOption({textStyle:{fontFamily:"Montserrat, system-ui"},
+    grid:{left:50,right:45,top:30,bottom:26}, tooltip:{trigger:"axis"}, legend:{top:0, data:["Débit (m³/h)", "Score"]},
+    xAxis:{type:"category", data:x, ...axisStyle}, yAxis:[{type:"value", scale:true, ...axisStyle}, {type:"value", ...axisStyle, splitLine:{show:false}}],
+    series:[{name:"Débit (m³/h)", type:"line", smooth:true, showSymbol:false, data:c.series.flow_m3h, lineStyle:{color:BRAND.blue},
+      itemStyle:{color:BRAND.blue}, areaStyle:area(BRAND.blue), markLine:mark},
+      {name:"Score", type:"line", yAxisIndex:1, smooth:true, showSymbol:false, data:c.series.score, lineStyle:{color:"#d63031"}, itemStyle:{color:"#d63031"},
+       markLine:{symbol:"none", data:[{yAxis:c.score.threshold}], lineStyle:{type:"dashed", color:"#d63031"}, label:{formatter:"seuil"}}}]}, true);
+  const pn = Object.keys(c.series.pressures);
+  chart("z-ch-p").setOption({textStyle:{fontFamily:"Montserrat, system-ui"}, color:[BRAND.deep, BRAND.blue, BRAND.cyan],
+    grid:{left:45,right:15,top:30,bottom:26}, tooltip:{trigger:"axis"}, legend:{top:0, data:pn},
+    xAxis:{type:"category", data:x, ...axisStyle}, yAxis:{type:"value", name:"m", scale:true, ...axisStyle},
+    series:pn.map((n, i) => ({name:n, type:"line", smooth:true, showSymbol:false, data:c.series.pressures[n], markLine:i ? undefined : mark}))}, true);
+  setTimeout(() => { charts["z-ch-flow"].resize(); charts["z-ch-p"].resize(); }, 60);
+
+  $("z-body").querySelectorAll("button[data-za]").forEach(b => b.onclick = async () => {
+    const k = b.dataset.za;
+    if (k === "confirm") await post(`/api/alerts/${a.id}/feedback`, {verdict:"confirmed"});
+    if (k === "false") await post(`/api/alerts/${a.id}/feedback`, {verdict:"false_alarm"});
+    if (k === "wo") { const w = await post("/api/workorders", {alert_id:a.id}); b.textContent = `Ordre de travail n°${w.id} créé ✓`; b.disabled = true; refresh(); return; }
+    if (k === "valves") { closeZone(); go("valves"); $("v-alert").value = a.id; return lead && pickNode(lead.node); }
+    if (k === "ask") { closeZone(); openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
+    if (k === "map") { closeZone(); go("sup"); return lead && setTimeout(() => maps.sup.map.setView(pos[lead.node], 16), 60); }
+    refresh(); openZone(a.id);
+  });
+}
+function closeZone() { $("zone").classList.add("hidden"); zoneId = null; }
+$("zone").onclick = (e) => { if (e.target.id === "zone") closeZone(); };
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); stopSiren(); } });
+
 // ---------------------------------------------------------------- refresh loop
 async function refresh() {
   try {
@@ -370,5 +585,9 @@ async function refresh() {
 }
 setInterval(() => $("clock").textContent = new Date().toLocaleString("fr-FR"), 1000);
 window.addEventListener("resize", () => Object.values(charts).forEach(c => c.resize()));
-initMaps().then(() => { renderPlan(); refresh(); }); setInterval(refresh, REFRESH_MS);
+initMaps().then(() => { renderPlan(); refresh(); connectStream(); }); setInterval(refresh, REFRESH_MS);
+setSirenBtn();
+// browsers only allow sound after a user gesture: unlock audio on the first click anywhere
+document.addEventListener("click", () => { if (sirenOn) { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } }, {once:true});
+if (window.Notification && Notification.permission === "default") $("siren-btn").addEventListener("click", () => Notification.requestPermission(), {once:true});
 say("bot", "Bonjour, je suis l'assistant SABIL. Posez-moi une question sur le réseau, une alerte ou les vannes à fermer.");

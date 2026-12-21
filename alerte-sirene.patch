@@ -1,0 +1,812 @@
+diff --git a/docs/huawei-migration.md b/docs/huawei-migration.md
+index 69a262f..e5dc9dc 100644
+--- a/docs/huawei-migration.md
++++ b/docs/huawei-migration.md
+@@ -55,6 +55,19 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
+ 10. **Smoke test from your laptop:** `python -m middleware.replay --cls burst --url http://<eip>:8000 --iotda`
+     -> a critical alert on the dashboard and an SMS.
+ 
++## Live alerts and siren
++
++New leak or burst alerts are pushed to every open dashboard through Server-Sent Events (`GET /api/stream`,
++polling fallback `GET /api/events`). Events live in the shared cache, so with **DCS for Redis** every API instance
++(several ECS or CCE pods behind ELB) sends the same events. Behind ELB or Nginx keep the idle timeout above 30 s
++and disable response buffering for `/api/stream` (the API already sends `X-Accel-Buffering: no` and a keep-alive
++every 15 s). The siren itself is generated in the browser: click "Sirène coupée" once to switch it on.
++SMN still sends the SMS / e-mail to the on-call technician at the same moment.
++
++Clicking the leak zone (or "Détails" on an alert) calls `GET /api/alerts/{id}/context`: sensor values from IoTDA
++(pressure min/max/sd, fastest drop, vibration, battery, signal, temperature), flow vs normal, model outputs,
++isolation plan, notifications, and the Huawei Cloud chain of that alert.
++
+ ## Proof on the dashboard
+ 
+ The **Huawei Cloud** tab of the dashboard (`GET /api/system`) shows, for each service, whether the running
+diff --git a/frontend/app.js b/frontend/app.js
+index 9541e25..e1444de 100644
+--- a/frontend/app.js
++++ b/frontend/app.js
+@@ -87,9 +87,16 @@ async function initMaps() {
+ 
+ function drawCandidates(m, a) {
+   m.cands.clearLayers();
+-  (a?.details.candidates || []).forEach((c, i) => L.circle(pos[c.node], {radius:170 - i * 40, color:PRIO_COL[a.priority] || "#d63031",
+-    weight:2, fillOpacity:.22 - i * .06}).bindTooltip(`n°${i + 1} · nœud ${c.node} · ${(c.score * 100).toFixed(0)} % · ~${c.est_size_m3h} m³/h`)
+-    .on("click", () => m === maps.valves ? pickNode(c.node) : showIsolation(c.node)).addTo(m.cands));
++  const cands = a?.details.candidates || [];
++  cands.forEach((c, i) => L.circle(pos[c.node], {radius:170 - i * 40, color:PRIO_COL[a.priority] || "#d63031",
++    weight:2, fillOpacity:.22 - i * .06}).bindTooltip(`n°${i + 1} · nœud ${c.node} · ${(c.score * 100).toFixed(0)} % · ~${c.est_size_m3h} m³/h
++    <br><b>Cliquer pour le détail de la zone</b>`)
++    .on("click", () => m === maps.valves ? pickNode(c.node) : openZone(a.id)).addTo(m.cands));
++  // pulsing marker on the most likely leak point of an active leak
++  if (cands[0] && LEAKS.includes(a.cls) && ["open", "confirmed"].includes(a.status) && m === maps.sup)
++    L.marker(pos[cands[0].node], {icon:L.divIcon({className:"leak-pulse", iconSize:[22, 22],
++      html:`<span class="p1"></span><span class="p2"></span><svg viewBox="0 0 24 24"><use href="#i-drop"/></svg>`}), zIndexOffset:1000})
++      .bindTooltip(`${CLS[a.cls]} probable ici · cliquer pour le détail`).on("click", () => openZone(a.id)).addTo(m.cands);
+ }
+ 
+ function drawIso(m, iso, closed = null) {
+@@ -212,11 +219,13 @@ async function loadAlerts() {
+       <div class="actions">
+         <button data-v="confirmed">Confirmer</button><button data-v="false_alarm">Fausse alerte</button>
+         <button data-v="resolved">Résolue</button>
+-        ${lead ? `<button data-iso="${esc(lead.node)}" class="primary">Isoler</button>` : ""}<button data-ask="1">Expliquer</button></div>`;
++        ${lead ? `<button data-iso="${esc(lead.node)}" class="primary">Isoler</button>` : ""}<button data-zone="1">Détails</button>
++        <button data-ask="1">Expliquer</button></div>`;
+     li.onclick = (e) => {
+       const b = e.target.closest("button");
+       if (b?.dataset.v) return post(`/api/alerts/${a.id}/feedback`, {verdict:b.dataset.v}).then(refresh);
+       if (b?.dataset.iso) { drawCandidates(maps.sup, a); return showIsolation(b.dataset.iso); }
++      if (b?.dataset.zone) return openZone(a.id);
+       if (b?.dataset.ask) { openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
+       selected = a.id; drawCandidates(maps.sup, a); clearIso(maps.sup); loadAlerts();
+     };
+@@ -360,6 +369,212 @@ async function ask(q) {
+ }
+ $("chat-form").onsubmit = (e) => { e.preventDefault(); const i = $("chat-in"); if (i.value.trim()) ask(i.value.trim()); i.value = ""; };
+ 
++// ---------------------------------------------------------------- live alerts + siren
++let audio = null, sirenOn = false, sirenTimer = null, alarmAlert = null;
++try { sirenOn = localStorage.getItem("sabil-siren") === "1"; } catch (e) {}
++
++function setSirenBtn() {
++  $("siren-btn").className = "siren-btn " + (sirenOn ? "on" : "off");
++  $("siren-btn").textContent = sirenOn ? "🔔 Sirène activée" : "🔇 Sirène coupée";
++}
++$("siren-btn").onclick = () => {
++  sirenOn = !sirenOn;
++  try { localStorage.setItem("sabil-siren", sirenOn ? "1" : "0"); } catch (e) {}
++  if (sirenOn) { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); beep(); }
++  else stopSiren();
++  setSirenBtn();
++};
++
++function beep() {            // short test tone when the siren is switched on
++  const o = audio.createOscillator(), g = audio.createGain();
++  o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + .15);
++}
++
++function playSiren(kind) {
++  if (!sirenOn) return;
++  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
++  audio.resume();
++  stopSiren();
++  const fast = kind === "burst";                     // burst: fast wail; slow leak: slower two-tone
++  const cycle = fast ? .55 : 1.1, until = audio.currentTime + (fast ? 30 : 12);
++  const o = audio.createOscillator(), g = audio.createGain();
++  o.type = "sawtooth"; g.gain.value = .07; o.connect(g).connect(audio.destination);
++  for (let t = audio.currentTime; t < until; t += cycle) {
++    o.frequency.setValueAtTime(fast ? 650 : 520, t);
++    o.frequency.linearRampToValueAtTime(fast ? 1350 : 780, t + cycle / 2);
++    o.frequency.linearRampToValueAtTime(fast ? 650 : 520, t + cycle);
++  }
++  o.start(); o.stop(until);
++  sirenTimer = {o, g};
++}
++function stopSiren() { if (sirenTimer) { try { sirenTimer.o.stop(); } catch (e) {} sirenTimer = null; } }
++
++function showAlarm(ev) {
++  const a = ev.alert;
++  alarmAlert = a;
++  const lead = (a.details.candidates || [])[0];
++  $("alarm").className = "alarm " + (ev.siren === "burst" ? "burst" : "leak");
++  $("alarm-title").textContent = (ev.siren === "burst" ? "CASSE DÉTECTÉE" : CLS[a.cls].toUpperCase() + " DÉTECTÉE") +
++    (ev.why === "escalated" ? " (aggravation)" : "");
++  $("alarm-sub").textContent = `Alerte n°${a.id} · ${PRIO[a.priority]} · confiance ${(a.confidence * 100).toFixed(0)} %` +
++    (lead ? ` · zone : nœud ${lead.node}, ~${lead.est_size_m3h} m³/h` : "") + ` · ${fmtTs(a.opened_at)}`;
++  playSiren(ev.siren);
++  if (window.Notification && Notification.permission === "granted")
++    new Notification("SABIL · " + $("alarm-title").textContent, {body:$("alarm-sub").textContent, icon:"/static/img/favicon.png"});
++  refresh();
++}
++$("alarm-open").onclick = () => { stopSiren(); if (alarmAlert) { go("sup"); openZone(alarmAlert.id); } $("alarm").classList.add("hidden"); };
++$("alarm-mute").onclick = stopSiren;
++$("alarm-close").onclick = () => { stopSiren(); $("alarm").classList.add("hidden"); };
++
++function onLiveEvent(ev) {
++  if (ev.type === "alert" && ev.siren) showAlarm(ev);
++  else if (ev.type === "alert") refresh();
++}
++
++let lastSeq = null;
++function connectStream() {
++  if (!window.EventSource) return pollEvents();
++  const es = new EventSource(API + "/api/stream" + (lastSeq != null ? `?after=${lastSeq}` : ""));
++  es.addEventListener("hello", e => { if (lastSeq == null) lastSeq = JSON.parse(e.data).last; });
++  es.addEventListener("alert", e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
++  es.onerror = () => { es.close(); setTimeout(connectStream, 3000); };
++}
++async function pollEvents() {         // fallback when the browser or a proxy blocks SSE
++  try {
++    const r = await get(`/api/events?after=${lastSeq ?? 0}`);
++    if (lastSeq == null) lastSeq = r.last; else r.events.forEach(ev => { lastSeq = ev.seq; onLiveEvent(ev); });
++  } catch (e) {}
++  setTimeout(pollEvents, 3000);
++}
++
++// ---------------------------------------------------------------- leak-zone pop-up
++const fmt = (v, d = 1, u = "") => v == null ? "<span class='muted'>-</span>" : num(v, d) + (u ? " " + u : "");
++const signed = (v, d = 1, u = "") => v == null ? "<span class='muted'>-</span>" :
++  `<span class="${v < 0 ? "neg" : v > 0 ? "pos" : ""}">${v > 0 ? "+" : ""}${num(v, d)}${u ? " " + u : ""}</span>`;
++let zoneId = null;
++
++async function openZone(id) {
++  zoneId = id;
++  const c = await get(`/api/alerts/${id}/context`);
++  const a = c.alert, lead = c.zone[0];
++  $("zone").classList.remove("hidden");
++  $("z-head").className = "zone-head " + a.priority;
++  $("z-head").innerHTML = `<svg class="ic big"><use href="#i-drop"/></svg>
++    <div><div class="z-kicker">Alerte n°${a.id} · ${PRIO[a.priority]} · ${STATUS[a.status]}</div>
++      <h2>${CLS[a.cls] || a.cls}${c.leak.node ? ` · nœud ${esc(c.leak.node)}` : ""}</h2>
++      <div class="small">Début ${fmtTs(a.opened_at)} · depuis ${fmt(c.duration_h, 1, "h")} · confiance ${(a.confidence * 100).toFixed(0)} %</div></div>
++    <button id="z-close" class="ghost">✕</button>`;
++  $("z-close").onclick = closeZone;
++
++  const kpi = (v, l, cls = "") => `<div class="zk ${cls}"><b>${v}</b><span>${l}</span></div>`;
++  const near = c.stations.filter(s => s.distance_m != null).slice(0, 3);
++  const vals = (k) => c.stations.map(s => s[k]).filter(v => v != null);
++  const maxVib = vals("peak_vibration").length ? Math.max(...vals("peak_vibration")) : null;
++  const minDrop = vals("peak_drop_bar_s").length ? Math.min(...vals("peak_drop_bar_s")) : null;
++  const probs = Object.entries(c.classification).sort((x, y) => y[1] - x[1]);
++
++  $("z-body").innerHTML = `
++    <div class="zks">
++      ${kpi(fmt(c.leak.est_size_m3h, 0), "m³/h de fuite estimés", "red")}
++      ${kpi(c.leak.water_lost_m3 != null ? int(c.leak.water_lost_m3) : "-", "m³ perdus depuis le début", "red")}
++      ${kpi(signed(c.flow.change_pct, 1, "%"), "débit d'entrée vs normal")}
++      ${kpi(near[0] ? signed(near[0].delta_m, 1, "m") : "-", `pression à ${near[0]?.station || "-"} vs normal`)}
++      ${kpi(fmt(c.score.now, 2) + ` <small>/ ${num(c.score.threshold, 2)}</small>`, "score d'anomalie / seuil")}
++      ${kpi(fmt(maxVib, 2, "m/s²"), "vibration max depuis le début")}
++      ${kpi(fmt(minDrop, 2, "bar/s"), "chute de pression la plus brutale")}
++      ${kpi(c.isolation ? c.isolation.close_pipes.length : "-", "vannes à fermer")}
++    </div>
++
++    <div class="zgrid">
++      <section><h3>Débit d'entrée et score d'anomalie</h3><div id="z-ch-flow" class="zch"></div></section>
++      <section><h3>Pression des 3 stations les plus proches</h3><div id="z-ch-p" class="zch"></div></section>
++    </div>
++
++    <section><h3>Mesures des capteurs <small>triées par distance à la fuite · reçues via IoTDA</small></h3>
++      <div class="tbl-wrap"><table class="tbl ztbl"><thead><tr><th>Station</th><th>Distance</th><th>Pression</th><th>Normale</th><th>Écart</th>
++        <th>Min / max</th><th>Écart-type</th><th>Chute max*</th><th>Vibration</th><th>Vib. max*</th><th>Batterie</th><th>Signal</th><th>Temp.</th><th>Message</th><th>Dernière mesure</th></tr></thead>
++      <tbody>${c.stations.map((s, i) => `<tr class="${i < 3 ? "near" : ""}">
++        <td><b>${s.station}</b></td><td>${s.distance_m != null ? int(s.distance_m) + " m" : "-"}</td>
++        <td>${fmt(s.pressure_m, 1, "m")}</td><td class="muted">${fmt(s.pressure_normal_m, 1, "m")}</td><td>${signed(s.delta_m, 1, "m")}</td>
++        <td>${s.pressure_min_bar != null ? num(s.pressure_min_bar, 2) + " / " + num(s.pressure_max_bar, 2) + " bar" : "-"}</td>
++        <td>${fmt(s.pressure_sd_bar, 3, "bar")}</td><td class="${(s.peak_drop_bar_s ?? 0) < -0.5 ? "neg b" : ""}">${fmt(s.peak_drop_bar_s, 2, "bar/s")}</td>
++        <td class="${(s.vibration ?? 0) > 0.2 ? "neg b" : ""}">${fmt(s.vibration, 2, "m/s²")}</td>
++        <td class="${(s.peak_vibration ?? 0) > 0.2 ? "neg b" : ""}">${fmt(s.peak_vibration, 2, "m/s²")}</td>
++        <td>${fmt(s.battery_v, 2, "V")}</td><td>${s.rssi_dbm != null ? s.rssi_dbm + " dBm" : "-"}</td><td>${fmt(s.temp_c, 1, "°C")}</td>
++        <td>${s.msg_type === "event" ? '<span class="tag s-open">événement</span>' : s.msg_type ? "normal" : "-"}</td>
++        <td class="small">${fmtTs(s.last_seen)} ${s.source === "iotda" ? "· IoTDA" : s.source === "api" ? "· API" : ""}</td></tr>`).join("")}</tbody></table></div>
++      <p class="small muted">* valeur extrême depuis le début de l'événement (historique gardé dans le cache DCS). Les autres colonnes : dernière mesure.</p>
++      ${c.stations.every(s => s.vibration == null) ? '<p class="small muted">Vibration, chute de pression, batterie et température arrivent avec les messages IoTDA des stations (replay : option <code>--iotda</code>).</p>' : ""}
++    </section>
++
++    <div class="zgrid">
++      <section><h3>Ce que dit l'IA <small>classification</small></h3>
++        ${probs.map(([k, v]) => `<div class="pb"><span>${CLS[k] || k}</span><i><b style="width:${(v * 100).toFixed(0)}%"></b></i><em>${(v * 100).toFixed(0)} %</em></div>`).join("")}
++        <h3 class="mt">Localisation <small>tronçons candidats</small></h3>
++        ${c.zone.map((z, i) => `<div class="cand"><b>n°${i + 1} · nœud ${esc(z.node)}</b> <span class="muted">${(z.score * 100).toFixed(0)} % · ~${z.est_size_m3h} m³/h</span>
++          <div class="small muted">Conduites : ${z.pipes.map(p => `${esc(p.id)} (Ø${p.diameter_mm} mm, ${p.length_m} m)`).join(" · ")}</div></div>`).join("") || '<p class="muted small">Pas de localisation pour ce type d\'événement.</p>'}
++        <p class="small muted">Premières 4 h : débit ${signed(c.flow.first_4h_change_pct, 1, "%")}, pression ${signed(c.flow.first_4h_pressure_change_m, 2, "m")}.</p>
++      </section>
++      <section><h3>Isolement</h3>
++        ${c.isolation ? `<p>Fermer les vannes des conduites <b>${c.isolation.close_pipes.map(esc).join(", ")}</b>.</p>
++          <p>${c.isolation.nodes_without_water.length} nœud(s) privé(s) d'eau, ≈ <b>${num(c.isolation.demand_cut_m3h)} m³/h</b> de demande coupée.</p>`
++          : '<p class="muted small">Pas de plan d\'isolement pour cet événement.</p>'}
++        <h3 class="mt">Interventions et notifications</h3>
++        <ul class="plain small">${(a.work_orders || []).map(w => `<li>Ordre de travail n°${w.id} · ${esc(w.team)} · ${w.status === "done" ? "terminé" : w.status === "on_site" ? "sur place" : "assigné"}</li>`).join("")}
++          ${c.notifications.map(n => `<li>${n.channel === "smn" ? "SMS / e-mail SMN" : "Notification (console locale)"} · ${fmtTs(n.at)} · ${esc(n.subject)}</li>`).join("")
++          || (a.work_orders?.length ? "" : '<li class="muted">Aucune pour l\'instant.</li>')}</ul>
++      </section>
++    </div>
++
++    <section><h3>Chaîne Huawei Cloud de cette alerte</h3>
++      <div class="hwchain">${c.huawei.map(h => `<div class="hwstep ${h.cloud ? "on" : ""}"><div class="row"><b>${esc(h.short || h.name)}</b>
++        <span class="tag ${h.cloud ? "hw-on" : ""}">${h.cloud ? "Huawei Cloud" : "Local"}</span></div>
++        <div class="small">${esc(h.what)}</div><div class="small muted">${esc(h.detail)}</div></div>`).join('<i class="arr">→</i>')}</div>
++    </section>
++
++    <div class="zactions">
++      ${a.status === "open" ? '<button data-za="confirm">Confirmer la fuite</button><button data-za="false">Fausse alerte</button>' : ""}
++      ${c.isolation ? '<button data-za="valves" class="primary">Préparer la manœuvre des vannes</button>' : ""}
++      <button data-za="wo">Créer un ordre de travail</button>
++      <button data-za="ask">Expliquer (assistant)</button>
++      <button data-za="map">Voir sur la carte</button>
++    </div>`;
++
++  const x = c.series.ts.map(t => t.slice(5, 16).replace("T", " "));
++  const onset = c.series.onset.slice(5, 16).replace("T", " ");
++  const onsetX = x.find(t => t >= onset);
++  const mark = onsetX ? {symbol:"none", data:[{xAxis:onsetX}], lineStyle:{color:"#d63031", type:"solid", width:2},
++    label:{formatter:"début", color:"#d63031", position:"insideStartTop"}} : undefined;
++  chart("z-ch-flow").setOption({textStyle:{fontFamily:"Montserrat, system-ui"},
++    grid:{left:50,right:45,top:30,bottom:26}, tooltip:{trigger:"axis"}, legend:{top:0, data:["Débit (m³/h)", "Score"]},
++    xAxis:{type:"category", data:x, ...axisStyle}, yAxis:[{type:"value", scale:true, ...axisStyle}, {type:"value", ...axisStyle, splitLine:{show:false}}],
++    series:[{name:"Débit (m³/h)", type:"line", smooth:true, showSymbol:false, data:c.series.flow_m3h, lineStyle:{color:BRAND.blue},
++      itemStyle:{color:BRAND.blue}, areaStyle:area(BRAND.blue), markLine:mark},
++      {name:"Score", type:"line", yAxisIndex:1, smooth:true, showSymbol:false, data:c.series.score, lineStyle:{color:"#d63031"}, itemStyle:{color:"#d63031"},
++       markLine:{symbol:"none", data:[{yAxis:c.score.threshold}], lineStyle:{type:"dashed", color:"#d63031"}, label:{formatter:"seuil"}}}]}, true);
++  const pn = Object.keys(c.series.pressures);
++  chart("z-ch-p").setOption({textStyle:{fontFamily:"Montserrat, system-ui"}, color:[BRAND.deep, BRAND.blue, BRAND.cyan],
++    grid:{left:45,right:15,top:30,bottom:26}, tooltip:{trigger:"axis"}, legend:{top:0, data:pn},
++    xAxis:{type:"category", data:x, ...axisStyle}, yAxis:{type:"value", name:"m", scale:true, ...axisStyle},
++    series:pn.map((n, i) => ({name:n, type:"line", smooth:true, showSymbol:false, data:c.series.pressures[n], markLine:i ? undefined : mark}))}, true);
++  setTimeout(() => { charts["z-ch-flow"].resize(); charts["z-ch-p"].resize(); }, 60);
++
++  $("z-body").querySelectorAll("button[data-za]").forEach(b => b.onclick = async () => {
++    const k = b.dataset.za;
++    if (k === "confirm") await post(`/api/alerts/${a.id}/feedback`, {verdict:"confirmed"});
++    if (k === "false") await post(`/api/alerts/${a.id}/feedback`, {verdict:"false_alarm"});
++    if (k === "wo") { const w = await post("/api/workorders", {alert_id:a.id}); b.textContent = `Ordre de travail n°${w.id} créé ✓`; b.disabled = true; refresh(); return; }
++    if (k === "valves") { closeZone(); go("valves"); $("v-alert").value = a.id; return lead && pickNode(lead.node); }
++    if (k === "ask") { closeZone(); openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
++    if (k === "map") { closeZone(); go("sup"); return lead && setTimeout(() => maps.sup.map.setView(pos[lead.node], 16), 60); }
++    refresh(); openZone(a.id);
++  });
++}
++function closeZone() { $("zone").classList.add("hidden"); zoneId = null; }
++$("zone").onclick = (e) => { if (e.target.id === "zone") closeZone(); };
++document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); stopSiren(); } });
++
+ // ---------------------------------------------------------------- refresh loop
+ async function refresh() {
+   try {
+@@ -370,5 +585,9 @@ async function refresh() {
+ }
+ setInterval(() => $("clock").textContent = new Date().toLocaleString("fr-FR"), 1000);
+ window.addEventListener("resize", () => Object.values(charts).forEach(c => c.resize()));
+-initMaps().then(() => { renderPlan(); refresh(); }); setInterval(refresh, REFRESH_MS);
++initMaps().then(() => { renderPlan(); refresh(); connectStream(); }); setInterval(refresh, REFRESH_MS);
++setSirenBtn();
++// browsers only allow sound after a user gesture: unlock audio on the first click anywhere
++document.addEventListener("click", () => { if (sirenOn) { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } }, {once:true});
++if (window.Notification && Notification.permission === "default") $("siren-btn").addEventListener("click", () => Notification.requestPermission(), {once:true});
+ say("bot", "Bonjour, je suis l'assistant SABIL. Posez-moi une question sur le réseau, une alerte ou les vannes à fermer.");
+diff --git a/frontend/index.html b/frontend/index.html
+index 1312865..48f2105 100644
+--- a/frontend/index.html
++++ b/frontend/index.html
+@@ -59,6 +59,7 @@
+     <div><h1 id="page-title">Supervision</h1><div class="small muted">Secteur <b id="district">D1</b> · <span id="map-note"></span></div></div>
+     <div class="top-right">
+       <div id="cloud-chips" class="chips" title="Services Huawei Cloud branchés"></div>
++      <button id="siren-btn" class="siren-btn off" title="Activer la sirène d'alerte">🔇 Sirène coupée</button>
+       <span id="live" class="live" title="">● direct</span><span id="clock" class="muted small"></span>
+     </div>
+   </header>
+@@ -156,6 +157,23 @@
+   </main>
+ </div>
+ 
++<!-- Bannière d'alarme (fuite / casse reçue en direct) -->
++<div id="alarm" class="alarm hidden">
++  <svg class="ic"><use href="#i-drop"/></svg>
++  <div class="alarm-txt"><b id="alarm-title">CASSE DÉTECTÉE</b><span id="alarm-sub"></span></div>
++  <button id="alarm-open" class="alarm-b">Voir la zone</button>
++  <button id="alarm-mute" class="alarm-b ghost">Couper la sirène</button>
++  <button id="alarm-close" class="alarm-x" title="Fermer">✕</button>
++</div>
++
++<!-- Fenêtre de la zone de fuite -->
++<div id="zone" class="zone-wrap hidden">
++  <div class="zone">
++    <div class="zone-head" id="z-head"></div>
++    <div class="zone-body" id="z-body"></div>
++  </div>
++</div>
++
+ <!-- Page d'une station -->
+ <aside id="drawer" class="drawer hidden">
+   <div class="drawer-head"><svg class="ic"><use href="#i-station"/></svg><h2 id="d-title">Station</h2><button id="d-close" class="ghost">✕</button></div>
+diff --git a/frontend/style.css b/frontend/style.css
+index f13a58c..f202e39 100644
+--- a/frontend/style.css
++++ b/frontend/style.css
+@@ -170,3 +170,66 @@ code{background:#eef4f8;padding:1px 5px;border-radius:5px;font-size:12px}
+ @media (max-width:1250px){.kpis{grid-template-columns:repeat(3,1fr)}.grid3{grid-template-columns:1fr 1fr}}
+ @media (max-width:900px){body{grid-template-columns:1fr}.side{position:static;height:auto}.health{display:none}
+   .nav{flex-direction:row;flex-wrap:wrap}.tab,#tab-wo{grid-template-columns:1fr}.board,.grid3{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}}
++
++/* ---------- siren toggle ---------- */
++.siren-btn{border-radius:20px;font-size:12px}
++.siren-btn.on{background:#fdecea;border-color:#f5b7b1;color:var(--crit)}
++.siren-btn.off{color:var(--muted)}
++
++/* ---------- alarm banner (live alert) ---------- */
++.alarm{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:1100;display:flex;align-items:center;gap:14px;
++  min-width:min(760px,calc(100% - 40px));padding:14px 18px;border-radius:16px;color:#fff;box-shadow:0 16px 40px rgba(214,48,49,.45)}
++.alarm.burst{background:linear-gradient(135deg,#b71c1c,#d63031 60%,#ff6b4a);animation:flash 1s infinite}
++.alarm.leak{background:linear-gradient(135deg,#a84300,#e67e22);animation:flash 2s infinite}
++@keyframes flash{0%,100%{box-shadow:0 16px 40px rgba(214,48,49,.45)}50%{box-shadow:0 0 0 8px rgba(214,48,49,.25),0 16px 40px rgba(214,48,49,.6)}}
++.alarm .ic{width:34px;height:34px;color:#fff;animation:drip 1s infinite}
++@keyframes drip{0%,100%{transform:translateY(0)}50%{transform:translateY(3px)}}
++.alarm-txt{flex:1;display:flex;flex-direction:column}.alarm-txt b{font-size:17px;font-weight:800;letter-spacing:.04em}
++.alarm-txt span{font-size:12px;opacity:.95}
++.alarm-b{background:#fff;color:var(--crit);border:none;font-weight:700}
++.alarm-b.ghost{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.6)}
++.alarm-x{background:transparent;border:none;color:#fff;font-size:16px}
++
++/* ---------- pulsing leak marker ---------- */
++.leak-pulse{position:relative}
++.leak-pulse svg{position:absolute;inset:0;width:22px;height:22px;color:#d63031;filter:drop-shadow(0 1px 2px rgba(0,0,0,.4))}
++.leak-pulse span{position:absolute;left:50%;top:50%;width:22px;height:22px;margin:-11px;border-radius:50%;background:rgba(214,48,49,.45);
++  animation:ring 1.8s ease-out infinite}
++.leak-pulse .p2{animation-delay:.9s}
++@keyframes ring{0%{transform:scale(.6);opacity:.9}100%{transform:scale(4);opacity:0}}
++
++/* ---------- leak-zone pop-up ---------- */
++.zone-wrap{position:fixed;inset:0;background:rgba(0,30,60,.45);backdrop-filter:blur(3px);z-index:1050;display:grid;place-items:center;padding:20px}
++.zone{width:min(1180px,100%);max-height:calc(100vh - 40px);background:#fff;border-radius:20px;overflow:hidden;display:flex;flex-direction:column;
++  box-shadow:0 30px 60px rgba(0,30,60,.35)}
++.zone-head{display:flex;align-items:center;gap:14px;padding:16px 20px;color:#fff;background:var(--grad)}
++.zone-head.critical{background:linear-gradient(135deg,#7a0f12,#d63031 55%,#ff7b54)}
++.zone-head.high{background:linear-gradient(135deg,#8a3b00,#e67e22)}
++.zone-head h2{font-size:22px}.zone-head>div{flex:1}.z-kicker{font-size:11px;text-transform:uppercase;letter-spacing:.1em;opacity:.9}
++.zone-head .ic.big{width:40px;height:40px}.zone-head button{color:#fff;border-color:rgba(255,255,255,.5)}
++.zone-body{overflow:auto;padding:16px 20px 20px;display:flex;flex-direction:column;gap:16px}
++.zone-body h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--deep);margin:0 0 8px}
++.zone-body h3 small{text-transform:none;letter-spacing:0;color:var(--muted);font-weight:500}
++.zone-body h3.mt{margin-top:14px}
++.zone-body section{border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-width:0}
++.zks{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
++.zk{background:#f3f8fc;border-radius:12px;padding:10px 12px}.zk b{display:block;font-size:20px;font-weight:800;color:var(--navy)}
++.zk b small{font-size:12px;color:var(--muted)}.zk span{font-size:11px;color:var(--muted)}
++.zk.red{background:#fff1ef}.zk.red b{color:var(--crit)}
++.zgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
++.zch{height:230px}
++.neg{color:var(--crit)}.pos{color:var(--ok)}.b{font-weight:700}
++.tbl-wrap{overflow:auto}
++.tbl{width:100%;border-collapse:collapse}
++.tbl th{text-align:left;font-size:11px;color:var(--muted);font-weight:700;border-bottom:1px solid var(--line);padding:6px 8px;white-space:nowrap}
++.tbl td{border-bottom:1px solid var(--line);padding:7px 8px;white-space:nowrap;font-size:12px}
++.ztbl tr.near{background:#fff8f6}
++.pb{display:grid;grid-template-columns:170px 1fr 44px;gap:8px;align-items:center;font-size:12px;margin-bottom:5px}
++.pb i{height:8px;background:#edf2f6;border-radius:5px;overflow:hidden}.pb i b{display:block;height:100%;background:var(--grad)}
++.pb em{font-style:normal;font-weight:700;text-align:right}
++.cand{padding:6px 0;border-bottom:1px solid var(--line)}
++.hwchain{display:flex;align-items:stretch;gap:6px;overflow:auto}
++.hwstep{flex:1;min-width:150px;border:1px solid var(--line);border-top:4px solid #cfd9e2;border-radius:12px;padding:8px 10px}
++.hwstep.on{border-top-color:var(--hw)}.arr{align-self:center;font-style:normal;color:var(--sky);font-weight:800}
++.zactions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
++@media (max-width:900px){.zks{grid-template-columns:1fr 1fr}.zgrid{grid-template-columns:1fr}.alarm{flex-wrap:wrap}}
+diff --git a/middleware/app.py b/middleware/app.py
+index 8c4379f..72cee72 100644
+--- a/middleware/app.py
++++ b/middleware/app.py
+@@ -8,11 +8,14 @@ from datetime import datetime
+ from pathlib import Path
+ 
+ from fastapi import FastAPI, HTTPException
+-from fastapi.responses import FileResponse
++import asyncio
++import json
++
++from fastapi.responses import FileResponse, StreamingResponse
+ from fastapi.staticfiles import StaticFiles
+ from pydantic import BaseModel, Field
+ 
+-from middleware import iot, notify
++from middleware import events, iot, notify
+ from middleware.cache import cache
+ from middleware.service import get_service
+ 
+@@ -109,6 +112,40 @@ def alert(alert_id: int):
+     return a
+ 
+ 
++@app.get("/api/alerts/{alert_id}/context")
++def alert_context(alert_id: int):
++    """Everything for the leak-zone pop-up: sensors, flow, model outputs, isolation, Huawei trace."""
++    try:
++        return get_service().alert_context(alert_id)
++    except KeyError:
++        raise HTTPException(404, "alert not found")
++
++
++@app.get("/api/events")
++def list_events(after: int = 0):
++    """Polling fallback for the live stream."""
++    return {"last": events.last_seq(), "events": events.since(after)}
++
++
++@app.get("/api/stream")
++async def stream(after: int | None = None):
++    """Server-Sent Events: new alerts are pushed to every open dashboard (siren)."""
++    async def gen():
++        seq = events.last_seq() if after is None else after
++        yield f"event: hello\ndata: {json.dumps({'last': seq})}\n\n"
++        beat = 0
++        while True:
++            for ev in events.since(seq):
++                seq = ev["seq"]
++                yield f"id: {seq}\nevent: {ev['type']}\ndata: {json.dumps(ev, default=str)}\n\n"
++            beat += 1
++            if beat % 15 == 0:
++                yield ": keep-alive\n\n"
++            await asyncio.sleep(1)
++    return StreamingResponse(gen(), media_type="text/event-stream",
++                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
++
++
+ @app.post("/api/alerts/{alert_id}/feedback")
+ def feedback(alert_id: int, fb: Feedback):
+     try:
+diff --git a/middleware/events.py b/middleware/events.py
+new file mode 100644
+index 0000000..355447d
+--- /dev/null
++++ b/middleware/events.py
+@@ -0,0 +1,35 @@
++"""Live events for the dashboard (new alert, escalation) -> Server-Sent Events at /api/stream.
++
++Events are kept in the shared cache: in memory locally, **DCS for Redis** on Huawei Cloud.
++With Redis every API instance (several ECS or CCE pods behind ELB) sees the same events, so a
++dashboard connected to any instance hears the siren.
++"""
++from __future__ import annotations
++
++import threading
++from datetime import datetime, timezone
++
++from middleware.cache import cache
++
++KEEP = 100
++_lock = threading.Lock()
++
++
++def publish(kind: str, payload: dict) -> dict:
++    with _lock:
++        seq = int(cache.get("events:seq", 0)) + 1
++        ev = {"seq": seq, "type": kind, "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds"),
++              **payload}
++        events = cache.get("events", [])
++        events.append(ev)
++        cache.set("events", events[-KEEP:])
++        cache.set("events:seq", seq)
++        return ev
++
++
++def last_seq() -> int:
++    return int(cache.get("events:seq", 0))
++
++
++def since(seq: int) -> list[dict]:
++    return [e for e in cache.get("events", []) if e["seq"] > seq]
+diff --git a/middleware/iot.py b/middleware/iot.py
+index 40a05f2..b9c79e1 100644
+--- a/middleware/iot.py
++++ b/middleware/iot.py
+@@ -68,12 +68,21 @@ def add_reading(reading: dict, stations: list[str], district: str | None = None)
+     return None
+ 
+ 
++TELEMETRY = ("pressure_m", "pressure_min_bar", "pressure_max_bar", "pressure_sd_bar", "max_drop_bar_s",
++             "flow_m3h", "vibration", "battery_v", "rssi_dbm", "temp_c", "msg_type")
++HISTORY = 336           # readings kept per device (7 days at 30 min) - enough to cover an event from its start
++
++
+ def _status(r: dict) -> None:
+-    keys = ("battery_v", "rssi_dbm", "temp_c")
++    """Latest telemetry of each device + a short history (cache: memory or DCS for Redis)."""
++    props = {k: r[k] for k in TELEMETRY if k in r}
+     st = cache.get("stations", {})
+-    st[r["device"]] = {**st.get(r["device"], {}), "last_seen": r["ts"], "source": "iotda",
+-                       **{k: r[k] for k in keys if k in r}}
++    st[r["device"]] = {**st.get(r["device"], {}), "last_seen": r["ts"], "source": "iotda", **props}
+     cache.set("stations", st)
++    key = f"telemetry:{r['device']}"
++    hist = cache.get(key, [])
++    hist.append({"ts": r["ts"], **props})
++    cache.set(key, hist[-HISTORY:])
+ 
+ 
+ def touch(pressures: dict, ts: datetime, source: str = "api") -> None:
+diff --git a/middleware/replay.py b/middleware/replay.py
+index 1e4f283..3dda6db 100644
+--- a/middleware/replay.py
++++ b/middleware/replay.py
+@@ -21,15 +21,52 @@ from dataset.config import TIMESTEP_S
+ from dataset.measure import measure
+ 
+ 
++def _proximity(wn, lab: dict, sensors: list[str]) -> dict[str, float]:
++    """1 at the leak, fading with pipe distance: how strongly each station 'hears' it."""
++    if not lab.get("node"):
++        return {n: 0.0 for n in sensors}
++    import networkx as nx
++    G = nx.Graph()
++    for _, pp in wn.pipes():
++        G.add_edge(pp.start_node_name, pp.end_node_name, length=float(pp.length))
++    d = nx.single_source_dijkstra_path_length(G, lab["node"], weight="length")
++    return {n: float(np.exp(-d.get(n, 1e9) / 700.0)) for n in sensors}
++
++
++def telemetry(p_row, p_prev, t: int, lab: dict, prox: dict, sensors: list[str], rng) -> dict:
++    """Station-side statistics the ESP32 firmware reports besides the mean pressure
++    (min/max/sd, fastest drop, vibration, battery, signal, temperature)."""
++    leak = lab["cls"] in ("burst", "growing_leak", "background_leak") and lab.get("onset") is not None and t >= lab["onset"]
++    size = (lab.get("size_m3h") or 0) / 300.0
++    out = {}
++    for i, n in enumerate(sensors):
++        bar = float(p_row[i]) / 10.197
++        sd = abs(rng.normal(0.012, 0.004))
++        drop = -abs(rng.normal(0.02, 0.008))
++        if lab["cls"] == "burst" and lab.get("onset") is not None and lab["onset"] <= t < lab["onset"] + 2:
++            drop -= 1.8 * prox[n]                    # water-hammer wave of the burst
++            sd += 0.15 * prox[n]
++        vib = abs(rng.normal(0.05, 0.01)) + (0.6 * size * prox[n] if leak else 0.0)
++        out[n] = {"pressure_min_bar": round(bar - 2 * sd + min(drop, 0) * 0.5, 3), "pressure_max_bar": round(bar + 2 * sd, 3),
++                  "pressure_sd_bar": round(sd, 4), "max_drop_bar_s": round(drop, 3), "vibration": round(vib, 3),
++                  "battery_v": round(4.05 - 0.0006 * t - 0.03 * (i % 3), 3), "rssi_dbm": -96 - 3 * i,
++                  "temp_c": round(19 + 4 * np.sin(2 * np.pi * (t % 48) / 48) + rng.normal(0, 0.3), 1),
++                  "msg_type": "event" if drop < -0.5 else "normal"}
++    return out
++
++
+ def frames(cls: str, seed: int, sensor_idx: list[int], sensors: list[str], start: datetime):
+     rng = np.random.default_rng(seed)
+     wn, lab = simulate.build(rng, None if cls == "normal" else cls)
+     P, F = simulate._run(wn)
+     p, f, _ = measure(P, F, sensor_idx, lab, np.random.default_rng(seed + 1))
++    prox = _proximity(wn, lab, sensors)
++    trng = np.random.default_rng(seed + 2)
+     for t in range(len(p)):
+         yield lab, {"district": "D1", "ts": (start + timedelta(seconds=t * TIMESTEP_S)).isoformat(),
+                     "pressures": {n: round(float(v), 3) for n, v in zip(sensors, p[t])},
+-                    "flow_m3h": round(float(f[t]), 2)}
++                    "flow_m3h": round(float(f[t]), 2),
++                    "telemetry": telemetry(p[t], p[t - 1] if t else p[t], t, lab, prox, sensors, trng)}
+ 
+ 
+ def iotda_messages(frame: dict) -> list[dict]:
+@@ -41,7 +78,9 @@ def iotda_messages(frame: dict) -> list[dict]:
+                                            "product_id": "aqualeak_station"},
+                                 "body": {"services": [{"service_id": "Hydraulics", "properties": props,
+                                                        "event_time": ev}]}}}
+-    out = [msg(f"AQ-{n}", {"pressure_m": v, "battery_v": 3.9, "rssi_dbm": -105}) for n, v in frame["pressures"].items()]
++    tel = frame.get("telemetry", {})
++    out = [msg(f"AQ-{n}", {"pressure_m": v, **tel.get(n, {"battery_v": 3.9, "rssi_dbm": -105})})
++           for n, v in frame["pressures"].items()]
+     out.append(msg("AQ-INLET", {"flow_m3h": frame["flow_m3h"]}))
+     return out
+ 
+diff --git a/middleware/service.py b/middleware/service.py
+index 57a02e1..94aa879 100644
+--- a/middleware/service.py
++++ b/middleware/service.py
+@@ -11,7 +11,7 @@ from sqlalchemy import select
+ from ai.pipeline import DistrictMonitor, LeakPipeline
+ from dataset import simulate
+ from dataset.config import PRIORITY, STEPS_PER_DAY, TIMESTEP_S
+-from middleware import notify
++from middleware import events, notify
+ from middleware.cache import cache
+ from middleware.db import Alert, Reading, WorkOrder, as_dict, init_db, session, utcnow
+ from middleware.settings import settings
+@@ -19,6 +19,7 @@ from middleware.settings import settings
+ RANK = {"ignore": 0, "info": 1, "maintenance": 2, "medium": 3, "high": 4, "critical": 5}
+ BASELINE_AWARENESS_H = 72
+ WO_STATUSES = ("assigned", "on_site", "done")
++LEAKS = ("burst", "growing_leak", "background_leak")
+ STALE_S = 2 * 3600          # no reading for 2 h (4 slots) -> station flagged
+ LOW_BATTERY_V = 3.5
+ WEAK_RSSI_DBM = -115   # report: without monitoring a leak is typically found after days
+@@ -112,6 +113,7 @@ class AquaLeakService:
+                 self.open_alert[district] = a.id
+                 if PRIORITY[ev["cls"]] != "ignore":
+                     notify.send(as_dict(a))
++                    self._push(as_dict(a), "new")
+             else:
+                 escalated = RANK[PRIORITY.get(ev.get("cls"), a.priority)] > RANK[a.priority]
+                 if "cls" in ev:
+@@ -126,8 +128,15 @@ class AquaLeakService:
+                 s.commit()
+                 if escalated:
+                     notify.send(as_dict(a))
++                    self._push(as_dict(a), "escalated")
+             return as_dict(a)
+ 
++    @staticmethod
++    def _push(alert: dict, why: str) -> None:
++        """Live event for the dashboard; the siren sounds for leaks and bursts."""
++        siren = "burst" if alert["cls"] == "burst" else "leak" if alert["cls"] in LEAKS else None
++        events.publish("alert", {"why": why, "siren": siren, "alert": alert})
++
+     # ---------------- queries & actions ----------------
+     def alerts(self, status: str | None = None, limit: int = 50) -> list[dict]:
+         with session() as s:
+@@ -306,6 +315,111 @@ class AquaLeakService:
+         level = "bon" if score >= 80 else "surveillé" if score >= 50 else "dégradé"
+         return {"score": score, "level": level, "reasons": reasons}
+ 
++    # ---------------- leak zone pop-up: everything known about one alert ----------------
++    def _graph(self) -> nx.Graph:
++        if not hasattr(self, "_G"):
++            G = nx.Graph()
++            for pid, p in self._wn.pipes():
++                G.add_edge(p.start_node_name, p.end_node_name, pipe=pid, length=float(p.length),
++                           diameter_mm=round(p.diameter * 1000))
++            self._G = G
++        return self._G
++
++    def alert_context(self, alert_id: int) -> dict:
++        a = self.alert(alert_id)
++        if not a:
++            raise KeyError(alert_id)
++        G, d = self._graph(), a["details"]
++        now = self._now(a["district"])
++        opened = datetime.fromisoformat(a["opened_at"])
++        end = datetime.fromisoformat(a["closed_at"]) if a.get("closed_at") and a["status"] != "open" else now
++        duration_h = max((end - opened).total_seconds() / 3600, 0) if end else None
++        cands = d.get("candidates") or []
++        lead = cands[0]["node"] if cands else (str(d["faulty_sensor"]) if d.get("faulty_sensor") else None)
++        size = cands[0].get("est_size_m3h", 0) if cands else 0      # size at the most likely location
++
++        zone = []
++        for c in cands:
++            n = c["node"]
++            zone.append({**c, "lat": self._geo[n][0], "lon": self._geo[n][1],
++                         "pipes": [{"id": G.edges[n, nb]["pipe"], "to": nb, "length_m": round(G.edges[n, nb]["length"]),
++                                    "diameter_mm": G.edges[n, nb]["diameter_mm"]} for nb in G.neighbors(n)]})
++
++        # readings around the event: 24 h before onset -> now
++        with session() as s:
++            rows = list(s.scalars(select(Reading).where(Reading.district == a["district"],
++                                                         Reading.ts >= opened - timedelta(hours=24))
++                                  .order_by(Reading.ts).limit(400)))
++            before = list(s.scalars(select(Reading).where(Reading.district == a["district"], Reading.ts < opened)
++                                    .order_by(Reading.ts.desc()).limit(STEPS_PER_DAY * 3)))
++        slot = lambda t: t.hour * 2 + t.minute // 30
++        last = rows[-1] if rows else None
++
++        def baseline(get, t):
++            v = [get(r) for r in before if slot(r.ts) == slot(t) and get(r) is not None]
++            return float(np.mean(v)) if v else None
++
++        flow_now = last.flow_m3h if last else None
++        flow_base = baseline(lambda r: r.flow_m3h, last.ts) if last else None
++        thr = self.monitors[a["district"]].threshold if a["district"] in self.monitors else self.pipe.threshold
++
++        status = cache.get("stations", {})
++        stations = []
++        for n in self.pipe.sensors:
++            st = status.get(f"AQ-{n}", {})
++            p_now = last.pressures.get(n) if last else None
++            p_base = baseline(lambda r: r.pressures.get(n), last.ts) if last else None
++            band = self._normal_band(n, [last.ts]) if last else ([None], [None])
++            dist = nx.shortest_path_length(G, lead, n, weight="length") if lead in G and n in G else None
++            since = opened - timedelta(minutes=60)
++            hist = [h for h in cache.get(f"telemetry:AQ-{n}", [])
++                    if datetime.fromisoformat(str(h["ts"]).replace(" ", "T")) >= since]
++            drops = [h["max_drop_bar_s"] for h in hist if h.get("max_drop_bar_s") is not None]
++            vibs = [h["vibration"] for h in hist if h.get("vibration") is not None]
++            stations.append({
++                "peak_drop_bar_s": min(drops) if drops else None, "peak_vibration": max(vibs) if vibs else None,
++                "station": f"AQ-{n}", "node": n, "distance_m": round(dist) if dist is not None else None,
++                "pressure_m": p_now, "pressure_normal_m": round(p_base, 2) if p_base is not None else None,
++                "delta_m": round(p_now - p_base, 2) if p_now is not None and p_base is not None else None,
++                "normal_low": band[0][0], "normal_high": band[1][0],
++                **{k: st.get(k) for k in ("pressure_min_bar", "pressure_max_bar", "pressure_sd_bar", "max_drop_bar_s",
++                                          "vibration", "battery_v", "rssi_dbm", "temp_c", "msg_type", "last_seen", "source")}})
++        stations.sort(key=lambda x: (x["distance_m"] is None, x["distance_m"] or 0))
++        near = [x["node"] for x in stations[:3]]
++        vib = {f"AQ-{n}": [{"ts": h["ts"], "v": h.get("vibration")} for h in cache.get(f"telemetry:AQ-{n}", [])
++                           if h.get("vibration") is not None] for n in near}
++
++        sysd = {x["id"]: x for x in self.system()["services"]}
++        sent = [n for n in notify.SENT if n["alert_id"] == alert_id]
++        hw = [
++            {**sysd["iotda"], "what": f"Mesures des stations {', '.join('AQ-' + n for n in near)} reçues par IoTDA "
++                                      f"(pression, débit, vibration, batterie, signal)"},
++            {**sysd["dcs"], "what": "Dernières valeurs et alerte diffusées en direct au tableau de bord"},
++            {**sysd["modelarts"], "what": f"Détection (seuil {thr:.2f}), classification XGBoost, localisation par sensibilité"},
++            {**sysd["rds"], "what": f"Alerte n°{alert_id} et {len(rows)} mesures enregistrées"},
++            {**sysd["smn"], "what": f"{len(sent)} notification(s) SMS / e-mail envoyée(s)"},
++            {**sysd["maas"], "what": "Explication de l'alerte par l'assistant (bouton « Expliquer »)"},
++        ]
++        return {
++            "alert": a, "now": now.isoformat() if now else None, "duration_h": round(duration_h, 1) if duration_h is not None else None,
++            "leak": {"node": lead, "est_size_m3h": size,
++                     "water_lost_m3": round(size * duration_h) if duration_h is not None and a["cls"] in LEAKS else None},
++            "zone": zone,
++            "flow": {"now_m3h": flow_now, "normal_m3h": round(flow_base, 1) if flow_base is not None else None,
++                     "change_pct": round((flow_now - flow_base) / flow_base * 100, 1) if flow_now and flow_base else None,
++                     "first_4h_change_pct": d.get("flow_change_pct"), "first_4h_pressure_change_m": d.get("pressure_change_m")},
++            "score": {"now": round(last.score, 3) if last else None, "threshold": round(thr, 3)},
++            "classification": d.get("proba") or {},
++            "stations": stations,
++            "series": {"ts": [r.ts.isoformat() for r in rows], "flow_m3h": [r.flow_m3h for r in rows],
++                       "score": [round(r.score, 3) for r in rows],
++                       "pressures": {f"AQ-{n}": [r.pressures.get(n) for r in rows] for n in near},
++                       "vibration": vib, "onset": a["opened_at"]},
++            "isolation": self.isolate(lead) if cands and lead in G else None,
++            "notifications": sent,
++            "huawei": hw,
++        }
++
+     # ---------------- Huawei Cloud services in use ----------------
+     def system(self) -> dict:
+         db = settings.database_url.split(":", 1)[0]
+@@ -346,14 +460,13 @@ class AquaLeakService:
+         judged = [a for a in alerts if a.status in ("confirmed", "false_alarm", "resolved")]
+         leaks = [a for a in alerts if a.cls in ("burst", "growing_leak", "background_leak")
+                  and a.status in ("confirmed", "resolved")]
+-        saved = sum(max(c.get("est_size_m3h", 0) for c in (a.details.get("candidates") or [{"est_size_m3h": 0}]))
+-                    * BASELINE_AWARENESS_H for a in leaks)
++        saved = sum(((a.details.get("candidates") or [{}])[0]).get("est_size_m3h", 0) * BASELINE_AWARENESS_H for a in leaks)
+         # water lost by leaks still open: estimated size x time since onset (simulated clock = latest frame)
+         now = self._now()
+         lost = 0.0
+         for a in open_:
+             if a.cls in ("burst", "growing_leak", "background_leak") and now:
+-                size = max([c.get("est_size_m3h", 0) for c in (a.details.get("candidates") or [])] or [0])
++                size = ((a.details.get("candidates") or [{}])[0]).get("est_size_m3h", 0)
+                 lost += size * max((now - a.opened_at).total_seconds(), 0) / 3600
+         health = self.health(open_)
+         return {"open_alerts": len(open_), "critical_open": sum(a.priority == "critical" for a in open_),
+diff --git a/tests/test_cp3_middleware.py b/tests/test_cp3_middleware.py
+index 15b8733..593b3d4 100644
+--- a/tests/test_cp3_middleware.py
++++ b/tests/test_cp3_middleware.py
+@@ -111,3 +111,38 @@ def test_network_health_and_water_lost(client, burst_run):
+     assert 0 <= h["score"] <= 100 and h["level"] in ("bon", "surveillé", "dégradé")
+     k = client.get("/api/kpis").json()
+     assert k["health"]["score"] == h["score"] and k["water_lost_open_m3"] >= 0
++
++
++def test_live_event_with_siren_for_burst(client, burst_run):
++    ev = client.get("/api/events?after=0").json()
++    alerts = [e for e in ev["events"] if e["type"] == "alert"]
++    assert alerts and ev["last"] >= alerts[-1]["seq"]
++    burst = [e for e in alerts if e["alert"]["cls"] == "burst"]
++    assert burst and burst[0]["siren"] == "burst" and burst[0]["why"] in ("new", "escalated")
++    assert client.get(f"/api/events?after={ev['last']}").json()["events"] == []
++
++
++def test_leak_zone_context(client, burst_run):
++    aid = burst_run[1][0]["id"]
++    c = client.get(f"/api/alerts/{aid}/context").json()
++    assert c["alert"]["id"] == aid and c["leak"]["node"] and c["leak"]["est_size_m3h"] > 0
++    assert c["zone"] and c["zone"][0]["pipes"] and c["isolation"]["close_pipes"]
++    st = c["stations"]
++    assert len(st) == 6 and st[0]["distance_m"] <= st[-1]["distance_m"]
++    assert all(s["pressure_m"] is not None for s in st)
++    assert c["flow"]["now_m3h"] > 0 and c["score"]["threshold"] > 0
++    assert len(c["series"]["ts"]) > 48 and len(c["series"]["pressures"]) == 3
++    assert {h["id"] for h in c["huawei"]} == {"iotda", "dcs", "modelarts", "rds", "smn", "maas"}
++    assert sum(c["classification"].values()) > 0.99
++    assert client.get("/api/alerts/99999/context").status_code == 404
++
++
++def test_iotda_telemetry_kept_for_popup():
++    fr = {"district": "D1", "ts": "2027-02-01T10:00:00", "pressures": {"31": 50.0}, "flow_m3h": 4000.0,
++          "telemetry": {"31": {"vibration": 0.42, "max_drop_bar_s": -1.2, "battery_v": 3.8, "rssi_dbm": -101, "temp_c": 21.0}}}
++    for m in iotda_messages(fr):
++        for r in iot.parse_iotda(m):
++            iot.add_reading(r, ["31"], district="T3")
++    from middleware.cache import cache
++    assert cache.get("stations")["AQ-31"]["vibration"] == 0.42
++    assert cache.get("telemetry:AQ-31")[-1]["max_drop_bar_s"] == -1.2

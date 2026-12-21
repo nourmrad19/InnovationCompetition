@@ -11,7 +11,7 @@ from sqlalchemy import select
 from ai.pipeline import DistrictMonitor, LeakPipeline
 from dataset import simulate
 from dataset.config import PRIORITY, STEPS_PER_DAY, TIMESTEP_S
-from middleware import notify
+from middleware import events, notify
 from middleware.cache import cache
 from middleware.db import Alert, Reading, WorkOrder, as_dict, init_db, session, utcnow
 from middleware.settings import settings
@@ -19,6 +19,7 @@ from middleware.settings import settings
 RANK = {"ignore": 0, "info": 1, "maintenance": 2, "medium": 3, "high": 4, "critical": 5}
 BASELINE_AWARENESS_H = 72
 WO_STATUSES = ("assigned", "on_site", "done")
+LEAKS = ("burst", "growing_leak", "background_leak")
 STALE_S = 2 * 3600          # no reading for 2 h (4 slots) -> station flagged
 LOW_BATTERY_V = 3.5
 WEAK_RSSI_DBM = -115   # report: without monitoring a leak is typically found after days
@@ -112,6 +113,7 @@ class AquaLeakService:
                 self.open_alert[district] = a.id
                 if PRIORITY[ev["cls"]] != "ignore":
                     notify.send(as_dict(a))
+                    self._push(as_dict(a), "new")
             else:
                 escalated = RANK[PRIORITY.get(ev.get("cls"), a.priority)] > RANK[a.priority]
                 if "cls" in ev:
@@ -126,7 +128,14 @@ class AquaLeakService:
                 s.commit()
                 if escalated:
                     notify.send(as_dict(a))
+                    self._push(as_dict(a), "escalated")
             return as_dict(a)
+
+    @staticmethod
+    def _push(alert: dict, why: str) -> None:
+        """Live event for the dashboard; the siren sounds for leaks and bursts."""
+        siren = "burst" if alert["cls"] == "burst" else "leak" if alert["cls"] in LEAKS else None
+        events.publish("alert", {"why": why, "siren": siren, "alert": alert})
 
     # ---------------- queries & actions ----------------
     def alerts(self, status: str | None = None, limit: int = 50) -> list[dict]:
@@ -306,6 +315,111 @@ class AquaLeakService:
         level = "bon" if score >= 80 else "surveillé" if score >= 50 else "dégradé"
         return {"score": score, "level": level, "reasons": reasons}
 
+    # ---------------- leak zone pop-up: everything known about one alert ----------------
+    def _graph(self) -> nx.Graph:
+        if not hasattr(self, "_G"):
+            G = nx.Graph()
+            for pid, p in self._wn.pipes():
+                G.add_edge(p.start_node_name, p.end_node_name, pipe=pid, length=float(p.length),
+                           diameter_mm=round(p.diameter * 1000))
+            self._G = G
+        return self._G
+
+    def alert_context(self, alert_id: int) -> dict:
+        a = self.alert(alert_id)
+        if not a:
+            raise KeyError(alert_id)
+        G, d = self._graph(), a["details"]
+        now = self._now(a["district"])
+        opened = datetime.fromisoformat(a["opened_at"])
+        end = datetime.fromisoformat(a["closed_at"]) if a.get("closed_at") and a["status"] != "open" else now
+        duration_h = max((end - opened).total_seconds() / 3600, 0) if end else None
+        cands = d.get("candidates") or []
+        lead = cands[0]["node"] if cands else (str(d["faulty_sensor"]) if d.get("faulty_sensor") else None)
+        size = cands[0].get("est_size_m3h", 0) if cands else 0      # size at the most likely location
+
+        zone = []
+        for c in cands:
+            n = c["node"]
+            zone.append({**c, "lat": self._geo[n][0], "lon": self._geo[n][1],
+                         "pipes": [{"id": G.edges[n, nb]["pipe"], "to": nb, "length_m": round(G.edges[n, nb]["length"]),
+                                    "diameter_mm": G.edges[n, nb]["diameter_mm"]} for nb in G.neighbors(n)]})
+
+        # readings around the event: 24 h before onset -> now
+        with session() as s:
+            rows = list(s.scalars(select(Reading).where(Reading.district == a["district"],
+                                                         Reading.ts >= opened - timedelta(hours=24))
+                                  .order_by(Reading.ts).limit(400)))
+            before = list(s.scalars(select(Reading).where(Reading.district == a["district"], Reading.ts < opened)
+                                    .order_by(Reading.ts.desc()).limit(STEPS_PER_DAY * 3)))
+        slot = lambda t: t.hour * 2 + t.minute // 30
+        last = rows[-1] if rows else None
+
+        def baseline(get, t):
+            v = [get(r) for r in before if slot(r.ts) == slot(t) and get(r) is not None]
+            return float(np.mean(v)) if v else None
+
+        flow_now = last.flow_m3h if last else None
+        flow_base = baseline(lambda r: r.flow_m3h, last.ts) if last else None
+        thr = self.monitors[a["district"]].threshold if a["district"] in self.monitors else self.pipe.threshold
+
+        status = cache.get("stations", {})
+        stations = []
+        for n in self.pipe.sensors:
+            st = status.get(f"AQ-{n}", {})
+            p_now = last.pressures.get(n) if last else None
+            p_base = baseline(lambda r: r.pressures.get(n), last.ts) if last else None
+            band = self._normal_band(n, [last.ts]) if last else ([None], [None])
+            dist = nx.shortest_path_length(G, lead, n, weight="length") if lead in G and n in G else None
+            since = opened - timedelta(minutes=60)
+            hist = [h for h in cache.get(f"telemetry:AQ-{n}", [])
+                    if datetime.fromisoformat(str(h["ts"]).replace(" ", "T")) >= since]
+            drops = [h["max_drop_bar_s"] for h in hist if h.get("max_drop_bar_s") is not None]
+            vibs = [h["vibration"] for h in hist if h.get("vibration") is not None]
+            stations.append({
+                "peak_drop_bar_s": min(drops) if drops else None, "peak_vibration": max(vibs) if vibs else None,
+                "station": f"AQ-{n}", "node": n, "distance_m": round(dist) if dist is not None else None,
+                "pressure_m": p_now, "pressure_normal_m": round(p_base, 2) if p_base is not None else None,
+                "delta_m": round(p_now - p_base, 2) if p_now is not None and p_base is not None else None,
+                "normal_low": band[0][0], "normal_high": band[1][0],
+                **{k: st.get(k) for k in ("pressure_min_bar", "pressure_max_bar", "pressure_sd_bar", "max_drop_bar_s",
+                                          "vibration", "battery_v", "rssi_dbm", "temp_c", "msg_type", "last_seen", "source")}})
+        stations.sort(key=lambda x: (x["distance_m"] is None, x["distance_m"] or 0))
+        near = [x["node"] for x in stations[:3]]
+        vib = {f"AQ-{n}": [{"ts": h["ts"], "v": h.get("vibration")} for h in cache.get(f"telemetry:AQ-{n}", [])
+                           if h.get("vibration") is not None] for n in near}
+
+        sysd = {x["id"]: x for x in self.system()["services"]}
+        sent = [n for n in notify.SENT if n["alert_id"] == alert_id]
+        hw = [
+            {**sysd["iotda"], "what": f"Mesures des stations {', '.join('AQ-' + n for n in near)} reçues par IoTDA "
+                                      f"(pression, débit, vibration, batterie, signal)"},
+            {**sysd["dcs"], "what": "Dernières valeurs et alerte diffusées en direct au tableau de bord"},
+            {**sysd["modelarts"], "what": f"Détection (seuil {thr:.2f}), classification XGBoost, localisation par sensibilité"},
+            {**sysd["rds"], "what": f"Alerte n°{alert_id} et {len(rows)} mesures enregistrées"},
+            {**sysd["smn"], "what": f"{len(sent)} notification(s) SMS / e-mail envoyée(s)"},
+            {**sysd["maas"], "what": "Explication de l'alerte par l'assistant (bouton « Expliquer »)"},
+        ]
+        return {
+            "alert": a, "now": now.isoformat() if now else None, "duration_h": round(duration_h, 1) if duration_h is not None else None,
+            "leak": {"node": lead, "est_size_m3h": size,
+                     "water_lost_m3": round(size * duration_h) if duration_h is not None and a["cls"] in LEAKS else None},
+            "zone": zone,
+            "flow": {"now_m3h": flow_now, "normal_m3h": round(flow_base, 1) if flow_base is not None else None,
+                     "change_pct": round((flow_now - flow_base) / flow_base * 100, 1) if flow_now and flow_base else None,
+                     "first_4h_change_pct": d.get("flow_change_pct"), "first_4h_pressure_change_m": d.get("pressure_change_m")},
+            "score": {"now": round(last.score, 3) if last else None, "threshold": round(thr, 3)},
+            "classification": d.get("proba") or {},
+            "stations": stations,
+            "series": {"ts": [r.ts.isoformat() for r in rows], "flow_m3h": [r.flow_m3h for r in rows],
+                       "score": [round(r.score, 3) for r in rows],
+                       "pressures": {f"AQ-{n}": [r.pressures.get(n) for r in rows] for n in near},
+                       "vibration": vib, "onset": a["opened_at"]},
+            "isolation": self.isolate(lead) if cands and lead in G else None,
+            "notifications": sent,
+            "huawei": hw,
+        }
+
     # ---------------- Huawei Cloud services in use ----------------
     def system(self) -> dict:
         db = settings.database_url.split(":", 1)[0]
@@ -346,14 +460,13 @@ class AquaLeakService:
         judged = [a for a in alerts if a.status in ("confirmed", "false_alarm", "resolved")]
         leaks = [a for a in alerts if a.cls in ("burst", "growing_leak", "background_leak")
                  and a.status in ("confirmed", "resolved")]
-        saved = sum(max(c.get("est_size_m3h", 0) for c in (a.details.get("candidates") or [{"est_size_m3h": 0}]))
-                    * BASELINE_AWARENESS_H for a in leaks)
+        saved = sum(((a.details.get("candidates") or [{}])[0]).get("est_size_m3h", 0) * BASELINE_AWARENESS_H for a in leaks)
         # water lost by leaks still open: estimated size x time since onset (simulated clock = latest frame)
         now = self._now()
         lost = 0.0
         for a in open_:
             if a.cls in ("burst", "growing_leak", "background_leak") and now:
-                size = max([c.get("est_size_m3h", 0) for c in (a.details.get("candidates") or [])] or [0])
+                size = ((a.details.get("candidates") or [{}])[0]).get("est_size_m3h", 0)
                 lost += size * max((now - a.opened_at).total_seconds(), 0) / 3600
         health = self.health(open_)
         return {"open_alerts": len(open_), "critical_open": sum(a.priority == "critical" for a in open_),

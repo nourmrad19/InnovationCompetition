@@ -59,6 +59,7 @@
     <div><h1 id="page-title">Supervision</h1><div class="small muted">Secteur <b id="district">D1</b> · <span id="map-note"></span></div></div>
     <div class="top-right">
       <div id="cloud-chips" class="chips" title="Services Huawei Cloud branchés"></div>
+      <button id="siren-btn" class="siren-btn off" title="Activer la sirène d'alerte">🔇 Sirène coupée</button>
       <span id="live" class="live" title="">● direct</span><span id="clock" class="muted small"></span>
     </div>
   </header>
@@ -154,6 +155,23 @@
       <div id="cloud-grid" class="grid3"></div>
     </section>
   </main>
+</div>
+
+<!-- Bannière d'alarme (fuite / casse reçue en direct) -->
+<div id="alarm" class="alarm hidden">
+  <svg class="ic"><use href="#i-drop"/></svg>
+  <div class="alarm-txt"><b id="alarm-title">CASSE DÉTECTÉE</b><span id="alarm-sub"></span></div>
+  <button id="alarm-open" class="alarm-b">Voir la zone</button>
+  <button id="alarm-mute" class="alarm-b ghost">Couper la sirène</button>
+  <button id="alarm-close" class="alarm-x" title="Fermer">✕</button>
+</div>
+
+<!-- Fenêtre de la zone de fuite -->
+<div id="zone" class="zone-wrap hidden">
+  <div class="zone">
+    <div class="zone-head" id="z-head"></div>
+    <div class="zone-body" id="z-body"></div>
+  </div>
 </div>
 
 <!-- Page d'une station -->
