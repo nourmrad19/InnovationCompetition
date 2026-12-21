@@ -5,13 +5,12 @@ description: Provision and deploy the full AquaLeak stack for a new district or 
 
 # AquaLeak deploy
 
-Goal: one sentence ("Onboard the municipality of Sousse, 6 stations") becomes a running
+Goal: one sentence ("Onboard the municipality of Sousse, 33 stations") becomes a running
 AquaLeak environment and a filled `.env`, in minutes, with the operator confirming each
 paid resource.
 
 ## Inputs to collect (ask once, in one message)
 - `city` / district id (e.g. `sousse-d1`), region (default `ap-southeast-1`, a free-tier region)
-- number of stations (default 6, from `ai/artifacts/pipeline.json`)
 - on-call phone number and team e-mail for SMN
 - whether to use free-tier sizes (default yes)
 
@@ -29,9 +28,9 @@ paid resource.
    `--skill huawei-cloud-dds-dcs-instance-management`):
    - RDS instance status must be `ACTIVE`; DCS instance status `RUNNING`.
    - If not ready, poll every 60 s (RDS creation takes ~5-10 min).
-5. **IoTDA:** run `python infra/huawei/iotda_setup.py --district <id> --stations <n>` which creates
+5. **IoTDA:** run `python infra/huawei/iotda_setup.py --district <id> --api-url http://<ecs_ip>:8000 --apply` which creates
    the product from `infra/huawei/iotda_product_model.json`, one device per station
-   (`AQ-<node>`) plus `AQ-INLET`, and the HTTP-push forwarding rule to `http://<ecs_ip>:8000/iot/iotda`.
+   (`AQ-<node>`) plus the meters (`AQ-p227`, `AQ-p235`, `AQ-PUMP_1`, `AQ-T1`), and the HTTP-push forwarding rule to `http://<ecs_ip>:8000/iot/iotda`.
    Save the device secrets into `firmware/secrets.h` (git-ignored), never in chat.
 6. **Write `.env`** from `.env.example` using the Terraform outputs:
    `DATABASE_URL=postgresql+psycopg2://aqualeak:<pwd>@<rds_ip>:5432/aqualeak`,
@@ -40,7 +39,7 @@ paid resource.
    (the ECS user-data in Terraform already installs Docker).
 8. **Smoke test:** `curl http://<ecs_ip>:8000/api/health` then
    `python -m middleware.replay --cls burst --url http://<ecs_ip>:8000 --iotda`.
-   Expect a `burst (critical)` alert and an SMN message on the on-call phone.
+   Expect a leak alert and an SMN message on the on-call phone.
 9. **Report** to the user: resources created, URLs, elapsed time (record it in `docs/dev-log.md`),
    and the command to destroy everything: `terraform destroy`.
 

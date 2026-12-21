@@ -22,4 +22,7 @@ Data comes from the AquaLeak API (default `http://localhost:8000`, or the ECS UR
 4. Action: pipes to close, customers without water, who to send (`POST /api/workorders` only if asked).
 5. If confidence < 60 % or the second class is close: say so and recommend confirmation.
 
+L-Town only: `details.ongoing` = the leak still runs, `grown_at` = it grew, `repaired_at` = the repair was seen,
+`slow_drift` = found by comparing weeks, so the start date is the detection date and the leak is older.
+
 Never invent values that the API did not return.

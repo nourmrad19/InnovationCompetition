@@ -8,11 +8,11 @@ from __future__ import annotations
 from middleware.service import get_service
 
 LEAK_EXPLAIN = {
-    "burst": "a sudden pressure drop together with a jump in inlet flow",
+    "burst": "a sudden pressure drop that spreads from one place, with extra water entering the district",
     "growing_leak": "inlet flow rising step after step while pressure slowly falls",
     "background_leak": "a small, stable excess flow compared with the usual profile",
     "unusual_consumption": "extra demand in one area that behaves like consumption (it returns to normal)",
-    "operational_change": "all pressures moved together while inlet flow stayed normal - typical of a pump or valve change",
+    "operational_change": "pressures of a whole zone moved together without extra water - typical of a pump or valve change",
     "sensor_fault": "a single station behaving impossibly (stuck, drifting, zero or spiking) while the others agree",
 }
 
@@ -42,12 +42,16 @@ def explain_alert(alert_id: int) -> dict:
                          "mean_pressure_change_m": d.get("pressure_change_m"),
                          "hours_observed": (d.get("window_steps") or 0) / 2,
                          "top_classes": proba, "faulty_sensor": d.get("faulty_sensor")},
+            "leak_state": {k: d[k] for k in ("ongoing", "grown_at", "repaired_at", "merged_into") if d.get(k)},
             "likely_locations": d.get("candidates") or [],
             "work_orders": a.get("work_orders", [])}
 
 
 def isolation_plan(node: str) -> dict:
-    return get_service().isolate(str(node))
+    try:
+        return get_service().isolate(str(node))
+    except KeyError:
+        return {"error": f"node {node} not found"}
 
 
 def create_work_order(alert_id: int, team: str = "Team A") -> dict:

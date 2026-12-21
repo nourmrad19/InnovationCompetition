@@ -78,6 +78,7 @@ class OpsAgent:
         lang = "fr" if re.search(r"\b(pourquoi|fuites?|alertes?|vannes?|équipes?|ordre|état|rapport|quel(le)?s?|fermer|isoler|conduites?|dernière|stations? de)\b", m) else \
             "ar" if re.search(r"[\u0600-\u06FF]", m) else "en"
         num = re.search(r"#?\b(\d+)\b", m)
+        place = re.search(r"\bn\d+\b", m)                 # nodes are called n1, n2 ...; a bare number is an alert
         trace: list[dict] = []
 
         def use(name, **args):
@@ -89,15 +90,17 @@ class OpsAgent:
             return al[0]["id"] if al else None
 
         if re.search(r"isol|vanne|valve|close|fermer|سك", m):
-            node = num.group(1) if num else None
+            node = place.group(0) if place else None
             if not node:
-                aid = latest_alert_id()
+                aid = int(num.group(1)) if num else latest_alert_id()
                 ex = use("explain_alert", alert_id=aid) if aid else {}
                 node = (ex.get("likely_locations") or [{}])[0].get("node")
             if not node:
                 return self._out({"en": "No location to isolate yet.", "fr": "Aucune zone de fuite à isoler pour l'instant.",
                                   "ar": "لا يوجد موقع لعزله بعد."}[lang], trace)
             p = use("isolation_plan", node=node)
+            if "error" in p:
+                return self._out(p["error"], trace)
             txt = {"en": f"To isolate node {node}, close pipes {', '.join(p['close_pipes'])}. "
                          f"Nodes without water: {', '.join(p['nodes_without_water'])} (~{p['demand_cut_m3h']} m3/h of demand).",
                    "fr": f"Pour isoler le nœud {node}, fermez les conduites {', '.join(p['close_pipes'])}. "
