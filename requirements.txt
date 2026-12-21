@@ -2,6 +2,7 @@
 numpy>=1.26
 pandas>=2.1
 wntr>=1.2          # EPANET hydraulic simulation
+six                # needed by wntr 1.5 but not declared by it
 scikit-learn>=1.4
 xgboost>=2.0
 joblib>=1.3
