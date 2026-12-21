@@ -53,6 +53,8 @@ def add_reading(reading: dict, stations: list[str], district: str | None = None)
     slot = slot_of(reading["ts"])
     key = f"slot:{district}:{slot.isoformat()}"
     frame = cache.get(key, {"pressures": {}, "flow_m3h": None})
+    if frame.get("sent"):                 # slot already analysed: these are new readings (replay, resend)
+        frame = {"pressures": {}, "flow_m3h": None}
     dev = reading["device"].replace("AQ-", "")
     if dev.upper() == "INLET":
         frame["flow_m3h"] = float(reading["flow_m3h"])
@@ -64,7 +66,8 @@ def add_reading(reading: dict, stations: list[str], district: str | None = None)
     _status(reading)
     cache.set(key, frame)
     if frame["flow_m3h"] is not None and all(s in frame["pressures"] for s in stations):
-        return {"district": district, "ts": slot, **frame}
+        cache.set(key, {**frame, "sent": True})
+        return {"district": district, "ts": slot, "pressures": frame["pressures"], "flow_m3h": frame["flow_m3h"]}
     return None
 
 
@@ -81,6 +84,8 @@ def _status(r: dict) -> None:
     cache.set("stations", st)
     key = f"telemetry:{r['device']}"
     hist = cache.get(key, [])
+    if hist and str(hist[-1]["ts"]) > str(r["ts"]):      # clock went back (new replay): restart the history
+        hist = []
     hist.append({"ts": r["ts"], **props})
     cache.set(key, hist[-HISTORY:])
 

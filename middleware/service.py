@@ -73,6 +73,15 @@ class AquaLeakService:
     # ---------------- ingestion ----------------
     def ingest_frame(self, district: str, ts: datetime, pressures: dict, flow_m3h: float) -> dict:
         with self.lock:
+            prev = cache.get(f"latest:{district}", {}).get("ts")
+            prev = datetime.fromisoformat(str(prev).replace(" ", "T")) if prev else None
+            if district in self.monitors and prev and ts == prev:
+                return {"accepted": False, "reason": "duplicate frame"}
+            if district in self.monitors and prev and ts < prev:
+                # time went backwards: a new replay or a station clock reset -> start a fresh monitor,
+                # so the next leak opens a NEW alert (banner + siren) instead of updating the old one
+                self.monitors.pop(district, None)
+                self.open_alert.pop(district, None)
             if district not in self.monitors:
                 start = (ts.hour * 3600 + ts.minute * 60) // TIMESTEP_S
                 self.monitors[district] = DistrictMonitor(self.pipe, start_step=int(start))

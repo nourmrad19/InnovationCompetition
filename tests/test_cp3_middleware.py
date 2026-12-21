@@ -146,3 +146,17 @@ def test_iotda_telemetry_kept_for_popup():
     from middleware.cache import cache
     assert cache.get("stations")["AQ-31"]["vibration"] == 0.42
     assert cache.get("telemetry:AQ-31")[-1]["max_drop_bar_s"] == -1.2
+
+
+def test_second_replay_opens_new_alert_with_siren(client, burst_run):
+    from middleware.service import get_service
+    pipe = get_service().pipe
+    last = client.get("/api/events").json()["last"]
+    new = []
+    for _, fr in frames("burst", 21, pipe.sensor_idx, pipe.sensors, datetime(2027, 1, 11)):
+        r = client.post("/api/readings", json=fr).json()
+        if r["alert"] and r["alert"]["id"] not in new and r["alert"]["id"] != burst_run[1][0]["id"]:
+            new.append(r["alert"]["id"])
+    assert new, "replaying the same week did not open a new alert"
+    ev = client.get(f"/api/events?after={last}").json()["events"]
+    assert any(e["siren"] == "burst" for e in ev)

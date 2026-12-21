@@ -56,3 +56,18 @@ def test_repo_layout_and_docs():
     for d in ["architecture.md", "huawei-migration.md", "checkpoints.md", "dev-log.md"]:
         assert (ROOT / "docs" / d).exists(), d
     json.loads((ROOT / "infra/huawei/iotda_product_model.json").read_text())
+
+
+def test_replaying_twice_through_iotda_raises_a_new_siren_alert():
+    """Demo case: the same week is replayed again without restarting the API."""
+    client = TestClient(app)
+    pipe = get_service().pipe
+    def run():
+        for _, fr in frames("burst", 11, pipe.sensor_idx, pipe.sensors, datetime(2027, 5, 1)):
+            for m in iotda_messages(fr):
+                client.post("/iot/iotda", json=m)
+    run()
+    last = client.get("/api/events").json()["last"]
+    run()
+    ev = client.get(f"/api/events?after={last}").json()["events"]
+    assert any(e["why"] == "new" for e in ev) and any(e["siren"] == "burst" for e in ev), ev

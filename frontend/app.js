@@ -203,7 +203,7 @@ async function loadSystem() {
 // ---------------------------------------------------------------- alerts
 async function loadAlerts() {
   const alerts = await get(`/api/alerts?limit=30${alertFilter ? "&status=" + alertFilter : ""}`);
-  if (!alertFilter) { lastAlerts = alerts; fillAlertSelect(alerts); }
+  if (!alertFilter) { lastAlerts = alerts; fillAlertSelect(alerts); checkNewAlerts(alerts); }
   const ul = $("alerts");
   ul.innerHTML = alerts.length ? "" : `<li class="empty"><svg class="ic"><use href="#i-drop"/></svg>Aucune alerte. Le réseau se comporte normalement.</li>`;
   alerts.forEach(a => {
@@ -377,6 +377,12 @@ function setSirenBtn() {
   $("siren-btn").className = "siren-btn " + (sirenOn ? "on" : "off");
   $("siren-btn").textContent = sirenOn ? "🔔 Sirène activée" : "🔇 Sirène coupée";
 }
+$("siren-test").onclick = () => {
+  if (!sirenOn) $("siren-btn").click();
+  showAlarm({siren:"burst", why:"test", alert:{id:0, cls:"burst", priority:"critical", confidence:.9,
+    opened_at:new Date().toISOString().slice(0, 19), details:{candidates:[{node:"21", est_size_m3h:450}]}}});
+  $("alarm-title").textContent = "TEST DE LA SIRÈNE";
+};
 $("siren-btn").onclick = () => {
   sirenOn = !sirenOn;
   try { localStorage.setItem("sabil-siren", sirenOn ? "1" : "0"); } catch (e) {}
@@ -411,6 +417,8 @@ function stopSiren() { if (sirenTimer) { try { sirenTimer.o.stop(); } catch (e) 
 
 function showAlarm(ev) {
   const a = ev.alert;
+  if (ev.why === "new" && alarmed.has(a.id)) return;         // already rung for this alert
+  alarmed.add(a.id); knownAlerts?.add(a.id);
   alarmAlert = a;
   const lead = (a.details.candidates || [])[0];
   $("alarm").className = "alarm " + (ev.siren === "burst" ? "burst" : "leak");
@@ -423,7 +431,7 @@ function showAlarm(ev) {
     new Notification("SABIL · " + $("alarm-title").textContent, {body:$("alarm-sub").textContent, icon:"/static/img/favicon.png"});
   refresh();
 }
-$("alarm-open").onclick = () => { stopSiren(); if (alarmAlert) { go("sup"); openZone(alarmAlert.id); } $("alarm").classList.add("hidden"); };
+$("alarm-open").onclick = () => { stopSiren(); if (alarmAlert && alarmAlert.id) { go("sup"); openZone(alarmAlert.id); } $("alarm").classList.add("hidden"); };
 $("alarm-mute").onclick = stopSiren;
 $("alarm-close").onclick = () => { stopSiren(); $("alarm").classList.add("hidden"); };
 
@@ -432,13 +440,28 @@ function onLiveEvent(ev) {
   else if (ev.type === "alert") refresh();
 }
 
-let lastSeq = null;
+let lastSeq = null, streamOk = false, knownAlerts = null, alarmed = new Set();
+// Safety net: even if the live stream is blocked (proxy, old API, antivirus), a new leak alert
+// seen by the normal 5 s refresh still raises the banner and the siren.
+function checkNewAlerts(alerts) {
+  if (knownAlerts == null) { knownAlerts = new Set(alerts.map(a => a.id)); return; }
+  for (const a of alerts) {
+    if (knownAlerts.has(a.id)) continue;
+    knownAlerts.add(a.id);
+    if (LEAKS.includes(a.cls) && ["open", "confirmed"].includes(a.status) && !alarmed.has(a.id))
+      showAlarm({siren:a.cls === "burst" ? "burst" : "leak", why:"new", alert:a});
+  }
+}
 function connectStream() {
   if (!window.EventSource) return pollEvents();
   const es = new EventSource(API + "/api/stream" + (lastSeq != null ? `?after=${lastSeq}` : ""));
-  es.addEventListener("hello", e => { if (lastSeq == null) lastSeq = JSON.parse(e.data).last; });
+  es.addEventListener("hello", e => {
+    const last = JSON.parse(e.data).last;
+    if (lastSeq == null || last < lastSeq) lastSeq = last;        // first connection, or the API restarted
+    streamOk = true;
+  });
   es.addEventListener("alert", e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
-  es.onerror = () => { es.close(); setTimeout(connectStream, 3000); };
+  es.onerror = () => { es.close(); streamOk = false; setTimeout(connectStream, 3000); };
 }
 async function pollEvents() {         // fallback when the browser or a proxy blocks SSE
   try {
