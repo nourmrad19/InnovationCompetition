@@ -104,3 +104,10 @@ def test_notifications_and_cloud_status(client, burst_run):
     svc = {s["id"]: s for s in client.get("/api/system").json()["services"]}
     assert set(svc) == {"iotda", "rds", "dcs", "smn", "maas", "modelarts"}
     assert not svc["rds"]["cloud"] and not svc["smn"]["cloud"] and not svc["iotda"]["cloud"]   # tests run fully local
+
+
+def test_network_health_and_water_lost(client, burst_run):
+    h = client.get("/api/health/network").json()
+    assert 0 <= h["score"] <= 100 and h["level"] in ("bon", "surveillé", "dégradé")
+    k = client.get("/api/kpis").json()
+    assert k["health"]["score"] == h["score"] and k["water_lost_open_m3"] >= 0

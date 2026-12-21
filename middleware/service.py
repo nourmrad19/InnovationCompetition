@@ -283,6 +283,29 @@ class AquaLeakService:
                 lo.append(None); hi.append(None)
         return lo, hi
 
+    def health(self, open_alerts: list | None = None) -> dict:
+        """Network health 0-100 shown as the SABIL drop: open alerts, stations, live anomaly score."""
+        if open_alerts is None:
+            with session() as s:
+                open_alerts = list(s.scalars(select(Alert).where(Alert.status.in_(("open", "confirmed")))))
+        reasons, score = [], 100
+        for a in open_alerts:
+            if _penalty(a.priority):
+                score -= _penalty(a.priority)
+                reasons.append(f"alerte n°{a.id} ({PRIO_FR.get(a.priority, a.priority)})")
+        bad = [x["station"] for x in self.station_status() if x["state"] not in ("ok", "no_data")]
+        if bad:
+            score -= 5 * len(bad)
+            reasons.append(f"{len(bad)} station(s) à vérifier")
+        latest = cache.get(f"latest:{settings.district}", {})
+        thr = self.monitors[settings.district].threshold if settings.district in self.monitors else self.pipe.threshold
+        if latest.get("score", 0) > thr:
+            score -= 10
+            reasons.append("score d'anomalie au-dessus du seuil")
+        score = max(0, min(100, score))
+        level = "bon" if score >= 80 else "surveillé" if score >= 50 else "dégradé"
+        return {"score": score, "level": level, "reasons": reasons}
+
     # ---------------- Huawei Cloud services in use ----------------
     def system(self) -> dict:
         db = settings.database_url.split(":", 1)[0]
@@ -325,11 +348,27 @@ class AquaLeakService:
                  and a.status in ("confirmed", "resolved")]
         saved = sum(max(c.get("est_size_m3h", 0) for c in (a.details.get("candidates") or [{"est_size_m3h": 0}]))
                     * BASELINE_AWARENESS_H for a in leaks)
+        # water lost by leaks still open: estimated size x time since onset (simulated clock = latest frame)
+        now = self._now()
+        lost = 0.0
+        for a in open_:
+            if a.cls in ("burst", "growing_leak", "background_leak") and now:
+                size = max([c.get("est_size_m3h", 0) for c in (a.details.get("candidates") or [])] or [0])
+                lost += size * max((now - a.opened_at).total_seconds(), 0) / 3600
+        health = self.health(open_)
         return {"open_alerts": len(open_), "critical_open": sum(a.priority == "critical" for a in open_),
+                "water_lost_open_m3": round(lost), "health": health,
                 "alerts_total": len(alerts),
                 "false_alarm_rate": round(sum(a.status == "false_alarm" for a in judged) / len(judged), 3) if judged else None,
                 "confirmed_leaks": len(leaks), "water_saved_m3_estimate": round(saved),
                 "stations": len(self.pipe.sensors), "model": self.pipe.meta.get("network")}
+
+
+PRIO_FR = {"critical": "critique", "high": "haute", "medium": "moyenne", "maintenance": "maintenance"}
+
+
+def _penalty(prio: str) -> int:
+    return {"critical": 40, "high": 20, "medium": 10, "maintenance": 5}.get(prio, 0)
 
 
 _service: AquaLeakService | None = None

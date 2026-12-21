@@ -3,120 +3,180 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AquaLeak - supervision du réseau d'eau</title>
+<title>SABIL - surveillance des fuites du réseau d'eau</title>
+<link rel="icon" href="/static/img/favicon.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5.0.19/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5.0.19/700.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5.0.19/800.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <div class="brand"><span class="drop"></span>AquaLeak <small>Secteur <b id="district">D1</b></small></div>
-  <div id="cloud-chips" class="chips" title="Services Huawei Cloud utilisés"></div>
-  <div class="right"><span id="live" class="live">●</span> <span id="clock" class="muted"></span></div>
-</header>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="g-sabil" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#003470"/><stop offset=".55" stop-color="#0186d0"/><stop offset="1" stop-color="#02c3cb"/>
+    </linearGradient>
+    <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 2.5C12 2.5 5 10.6 5 15.2a7 7 0 0 0 14 0C19 10.6 12 2.5 12 2.5z"/></symbol>
+    <symbol id="i-pipe" viewBox="0 0 24 24"><rect x="1.5" y="8" width="3" height="8" rx="1"/><rect x="19.5" y="8" width="3" height="8" rx="1"/>
+      <rect x="5" y="10" width="4.5" height="4"/><rect x="14.5" y="10" width="4.5" height="4"/><rect x="9.5" y="8.5" width="5" height="7" rx="1"/>
+      <circle cx="12" cy="5" r="1.8"/><path d="M12 17.2c0 0-1.8 2.1-1.8 3.2a1.8 1.8 0 0 0 3.6 0c0-1.1-1.8-3.2-1.8-3.2z"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 3v15M15 6v15" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-station" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9V5M8 3.5a6 6 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="15" r="2.2"/></symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 3.5a5 5 0 0 0-5.7 6.6L3 16l2 5 5-2 5.9-5.8a5 5 0 0 0 6.6-5.7l-3.2 3.2-3.3-.8-.8-3.3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 19h10a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.6 1.5A3.8 3.8 0 0 0 7 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
 
-<section class="kpis">
-  <div class="kpi"><span id="k-open">-</span><label>Alertes ouvertes</label></div>
-  <div class="kpi crit"><span id="k-crit">-</span><label>Critiques</label></div>
-  <div class="kpi"><span id="k-leaks">-</span><label>Fuites confirmées</label></div>
-  <div class="kpi"><span id="k-fa">-</span><label>Taux de fausses alertes</label></div>
-  <div class="kpi ok"><span id="k-saved">-</span><label>Eau sauvée (m³, estimation)</label></div>
-  <div class="kpi"><span id="k-st">-</span><label>Stations en service</label></div>
-  <div class="kpi"><span id="k-wo">-</span><label>Interventions en cours</label></div>
-</section>
+<aside class="side">
+  <img class="logo" src="/static/img/sabil-logo.png" alt="SABIL">
+  <p class="tagline">Chaque goutte compte</p>
+  <nav class="nav">
+    <button data-tab="sup" class="on"><svg><use href="#i-map"/></svg>Supervision</button>
+    <button data-tab="valves"><svg><use href="#i-pipe"/></svg>Vannes &amp; isolement</button>
+    <button data-tab="stations"><svg><use href="#i-station"/></svg>Stations</button>
+    <button data-tab="wo"><svg><use href="#i-wrench"/></svg>Interventions <span id="nav-wo" class="pill hidden"></span></button>
+    <button data-tab="cloud"><svg><use href="#i-cloud"/></svg>Huawei Cloud</button>
+  </nav>
+  <div class="health">
+    <svg viewBox="0 0 100 120" class="drop-gauge">
+      <defs><clipPath id="clip-drop"><path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z"/></clipPath></defs>
+      <path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z" fill="#eaf4fa"/>
+      <g clip-path="url(#clip-drop)"><rect id="h-fill" x="0" y="120" width="100" height="120" fill="url(#g-sabil)"/>
+        <path id="h-wave" d="M0 0 Q12.5 -5 25 0 T50 0 T75 0 T100 0 T125 0 V8 H0z" fill="#02c3cb" opacity=".55"/></g>
+      <path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z" fill="none" stroke="url(#g-sabil)" stroke-width="3"/>
+      <text id="h-score" x="50" y="88" text-anchor="middle">-</text>
+    </svg>
+    <div><b>Santé du réseau</b><div id="h-level" class="small"></div></div>
+    <ul id="h-reasons" class="small"></ul>
+  </div>
+</aside>
 
-<nav class="tabs">
-  <button data-tab="sup" class="on">Supervision</button>
-  <button data-tab="stations">Stations</button>
-  <button data-tab="wo">Interventions</button>
-  <button data-tab="cloud">Huawei Cloud</button>
-</nav>
-
-<!-- 1. Supervision: carte, alertes, courbes, assistant -->
-<main id="tab-sup" class="tab on">
-  <section class="card map-card">
-    <div class="row"><h2>Carte du réseau</h2><button id="clear-iso" class="small hidden">Effacer l'isolement</button></div>
-    <div id="map"></div>
-    <div class="legend small">
-      <span><i class="dot st-ok"></i>Station OK</span><span><i class="dot st-warn"></i>Station à vérifier</span>
-      <span><i class="dot st-bad"></i>Station en panne / silencieuse</span><span><i class="ring"></i>Zone probable de fuite</span>
-      <span><i class="pipe-close"></i>Conduites à fermer</span><span><i class="dot nowater"></i>Sans eau pendant l'isolement</span>
+<div class="app">
+  <header class="top">
+    <div><h1 id="page-title">Supervision</h1><div class="small muted">Secteur <b id="district">D1</b> · <span id="map-note"></span></div></div>
+    <div class="top-right">
+      <div id="cloud-chips" class="chips" title="Services Huawei Cloud branchés"></div>
+      <span id="live" class="live" title="">● direct</span><span id="clock" class="muted small"></span>
     </div>
-    <p class="muted small" id="map-note"></p>
-    <div id="iso-box" class="iso hidden"></div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi"><svg class="ic"><use href="#i-bell"/></svg><span id="k-open">-</span><label>Alertes ouvertes</label><em id="k-crit" class="crit"></em></div>
+    <div class="kpi lost"><svg class="ic"><use href="#i-drop"/></svg><span id="k-lost">-</span><label>m³ perdus (fuites en cours)</label></div>
+    <div class="kpi saved"><svg class="ic"><use href="#i-drop"/></svg><span id="k-saved">-</span><label>m³ sauvés (estimation)</label></div>
+    <div class="kpi"><svg class="ic"><use href="#i-pipe"/></svg><span id="k-leaks">-</span><label>Fuites confirmées</label><em id="k-fa"></em></div>
+    <div class="kpi"><svg class="ic"><use href="#i-station"/></svg><span id="k-st">-</span><label>Stations en service</label></div>
+    <div class="kpi"><svg class="ic"><use href="#i-wrench"/></svg><span id="k-wo">-</span><label>Interventions en cours</label></div>
   </section>
 
-  <section class="card alerts-card">
-    <div class="row"><h2>Alertes</h2>
-      <select id="alert-filter"><option value="">Toutes</option><option value="open">Ouvertes</option>
-        <option value="confirmed">Confirmées</option><option value="resolved">Résolues</option>
-        <option value="false_alarm">Fausses alertes</option></select></div>
-    <ul id="alerts"></ul>
-  </section>
+  <!-- Supervision -->
+  <main id="tab-sup" class="tab on">
+    <section class="card map-card">
+      <div class="row"><h2>Carte du réseau</h2><button id="clear-iso" class="ghost small hidden">Effacer l'isolement</button></div>
+      <div id="map" class="map"></div>
+      <div class="legend small">
+        <span><svg class="lg ok"><use href="#i-drop"/></svg>Station OK</span><span><svg class="lg warn"><use href="#i-drop"/></svg>À vérifier</span>
+        <span><svg class="lg bad"><use href="#i-drop"/></svg>En panne / silencieuse</span><span><i class="ring"></i>Zone probable de fuite</span>
+        <span><i class="pipe-close"></i>Vannes à fermer</span><span><i class="dot nowater"></i>Sans eau</span>
+      </div>
+      <div id="iso-box" class="iso hidden"></div>
+    </section>
+    <section class="card alerts-card">
+      <div class="row"><h2>Alertes</h2>
+        <select id="alert-filter"><option value="">Toutes</option><option value="open">Ouvertes</option>
+          <option value="confirmed">Confirmées</option><option value="resolved">Résolues</option>
+          <option value="false_alarm">Fausses alertes</option></select></div>
+      <ul id="alerts"></ul>
+    </section>
+    <section class="card"><h2>Débit d'entrée et score d'anomalie <small>48 dernières heures</small></h2><div id="chart" class="ch"></div></section>
+    <section class="card"><h2>Pression par station <small>mètres de colonne d'eau</small></h2><div id="chart-p" class="ch"></div></section>
+  </main>
 
-  <section class="card chart-card">
-    <h2>Débit d'entrée et score d'anomalie <small class="muted">48 dernières heures</small></h2>
-    <div id="chart"></div>
-  </section>
+  <!-- Vannes & isolement -->
+  <main id="tab-valves" class="tab">
+    <section class="card map-card">
+      <h2>Plan d'isolement</h2>
+      <div id="vmap" class="map"></div>
+      <p class="small muted">Cliquez un nœud sur la carte, ou choisissez une alerte : SABIL calcule les vannes à fermer
+        et les abonnés privés d'eau à partir du modèle hydraulique.</p>
+    </section>
+    <section class="card">
+      <h2>Manœuvre</h2>
+      <label class="fld">Alerte<select id="v-alert"></select></label>
+      <label class="fld">Nœud à isoler<select id="v-node"></select></label>
+      <div id="v-plan" class="vplan"></div>
+      <label class="fld">Équipe<input id="v-team" value="Équipe A"></label>
+      <button id="v-wo" class="primary" disabled>Créer l'ordre de travail avec ce plan</button>
+      <p id="v-msg" class="small"></p>
+    </section>
+  </main>
 
-  <section class="card chart-card">
-    <h2>Pression par station <small class="muted">mètres de colonne d'eau</small></h2>
-    <div id="chart-p"></div>
-  </section>
+  <!-- Stations -->
+  <main id="tab-stations" class="tab one">
+    <section class="card">
+      <h2>État des stations</h2>
+      <div id="st-cards" class="st-cards"></div>
+      <p class="small muted">Batterie faible &lt; 3,5 V · signal faible &lt; -115 dBm · silencieuse = aucune mesure depuis 2 h.
+        Batterie et signal arrivent par IoTDA. Cliquez une station pour ouvrir sa page.</p>
+    </section>
+  </main>
 
-  <section class="card chat-card wide">
-    <h2>Assistant d'exploitation <small id="agent-mode" class="muted"></small></h2>
-    <div id="chat"></div>
-    <form id="chat-form"><input id="chat-in" placeholder="Ex. : pourquoi la dernière alerte ? / quelles vannes fermer ?" autocomplete="off">
-      <button>Envoyer</button></form>
-  </section>
-</main>
+  <!-- Interventions -->
+  <main id="tab-wo" class="tab">
+    <section class="card">
+      <h2>Ordres de travail</h2>
+      <div class="board">
+        <div class="col"><h3>Assigné</h3><div id="wo-assigned"></div></div>
+        <div class="col"><h3>Sur place</h3><div id="wo-on_site"></div></div>
+        <div class="col"><h3>Terminé</h3><div id="wo-done"></div></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Notifications envoyées <small>SMS / e-mail via SMN</small></h2>
+      <ul id="notif" class="plain"></ul>
+    </section>
+  </main>
 
-<!-- 2. Stations -->
-<main id="tab-stations" class="tab one">
-  <section class="card">
-    <h2>État des stations</h2>
-    <table class="tbl" id="st-table"><thead><tr><th>Station</th><th>État</th><th>Pression (m)</th><th>Batterie</th>
-      <th>Signal</th><th>Temp.</th><th>Dernière mesure</th><th>Source</th></tr></thead><tbody></tbody></table>
-    <p class="muted small">Cliquez sur une station pour ouvrir sa page. Batterie faible &lt; 3,5 V, signal faible &lt; -115 dBm,
-      silencieuse = aucune mesure depuis 2 h. Les mesures de batterie et de signal arrivent par IoTDA.</p>
-  </section>
-</main>
+  <!-- Huawei Cloud -->
+  <main id="tab-cloud" class="tab one">
+    <section class="card">
+      <h2>Services Huawei Cloud</h2>
+      <p class="small muted">Par défaut, chaque brique tourne en local. Elle passe sur Huawei Cloud quand on remplit <code>.env</code>
+        (voir <code>docs/huawei-migration.md</code>). Cette page montre ce qui est réellement branché.</p>
+      <div class="flow">
+        <span>Station ESP32</span><i></i><span class="hw" data-svc="iotda">IoTDA</span><i></i><span>API · ECS</span><i></i>
+        <span class="hw" data-svc="rds">RDS</span><span class="hw" data-svc="dcs">DCS Redis</span><i></i>
+        <span class="hw" data-svc="modelarts">ModelArts</span><i></i><span class="hw" data-svc="smn">SMN</span><i></i><span>Équipes</span>
+      </div>
+      <div id="cloud-grid" class="grid3"></div>
+    </section>
+  </main>
+</div>
 
-<!-- 3. Interventions -->
-<main id="tab-wo" class="tab">
-  <section class="card">
-    <h2>Ordres de travail</h2>
-    <table class="tbl" id="wo-table"><thead><tr><th>N°</th><th>Alerte</th><th>Équipe</th><th>Créé le</th><th>Instructions</th>
-      <th>Statut</th><th></th></tr></thead><tbody></tbody></table>
-  </section>
-  <section class="card">
-    <h2>Notifications envoyées <small class="muted">SMS / e-mail via SMN</small></h2>
-    <ul id="notif" class="plain"></ul>
-  </section>
-</main>
-
-<!-- 4. Huawei Cloud -->
-<main id="tab-cloud" class="tab one">
-  <section class="card">
-    <h2>Services Huawei Cloud</h2>
-    <p class="muted small">Chaque brique tourne en local par défaut et passe sur Huawei Cloud en remplissant <code>.env</code>
-      (voir <code>docs/huawei-migration.md</code>). Cette page montre ce qui est réellement branché.</p>
-    <div class="flow small">Station ESP32 → <b>IoTDA</b> → API sur <b>ECS</b> → <b>RDS</b> + <b>DCS Redis</b> → modèles
-      (<b>ModelArts</b>) → <b>SMN</b> → équipes · assistant <b>MaaS</b></div>
-    <div id="cloud-grid" class="grid3"></div>
-  </section>
-</main>
-
-<!-- Page d'une station (panneau latéral) -->
+<!-- Page d'une station -->
 <aside id="drawer" class="drawer hidden">
-  <div class="row"><h2 id="d-title">Station</h2><button id="d-close">✕</button></div>
+  <div class="drawer-head"><svg class="ic"><use href="#i-station"/></svg><h2 id="d-title">Station</h2><button id="d-close" class="ghost">✕</button></div>
   <div id="d-state" class="small"></div>
   <div id="d-chart"></div>
   <div id="d-stats" class="small muted"></div>
   <h3>Alertes liées</h3>
   <ul id="d-alerts" class="plain small"></ul>
-  <button id="d-locate">Voir sur la carte</button>
+  <button id="d-locate" class="ghost">Voir sur la carte</button>
 </aside>
+
+<!-- Assistant -->
+<button id="chat-fab" class="fab" title="Assistant SABIL"><svg><use href="#i-chat"/></svg></button>
+<section id="chat-panel" class="chat-panel hidden">
+  <div class="chat-head"><img src="/static/img/sabil-mark.png" alt=""><div><b>Assistant SABIL</b><div id="agent-mode" class="small">mode hors ligne</div></div>
+    <button id="chat-close" class="ghost">✕</button></div>
+  <div id="chat"></div>
+  <div class="sugg"><button data-q="pourquoi la dernière alerte ?">Pourquoi la dernière alerte ?</button>
+    <button data-q="quelles vannes fermer ?">Quelles vannes fermer ?</button><button data-q="état des stations">État des stations</button></div>
+  <form id="chat-form"><input id="chat-in" placeholder="Posez une question…" autocomplete="off"><button class="primary">Envoyer</button></form>
+</section>
 
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
