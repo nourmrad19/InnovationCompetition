@@ -30,7 +30,7 @@ flowchart LR
 | `ai/` | Sensor placement, features, 3-stage pipeline, training, LeakDB evaluation, trained artifacts |
 | `agents/` | Ops agent (LLM + tools, offline fallback) and `skills/` for CodeArts Agent |
 | `middleware/` | FastAPI API, storage (SQLite/RDS), cache (memory/Redis), notifications (console/SMN), IoTDA adapter, replay tool |
-| `frontend/` | Dashboard (plain HTML/JS, Leaflet, ECharts) - no build step |
+| `frontend/` | Dashboard in French (plain HTML/JS, Leaflet, ECharts) - no build step. Tabs: Supervision (KPIs, map with leak zone and valves to close, alerts, flow/score and pressure charts, assistant), Stations (health table + station page with normal band), Interventions (work orders assigned -> on site -> done, SMN notifications), Huawei Cloud (which services are live) |
 | `firmware/` | ESP32 station sketch (Wi-Fi + MQTT to IoTDA) |
 | `infra/` | Dockerfile, compose, Terraform for Huawei Cloud, IoTDA product model and setup |
 | `docs/` | This file, migration guide, checkpoints, measured metrics, development log |

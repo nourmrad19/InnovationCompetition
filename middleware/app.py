@@ -37,6 +37,10 @@ class WorkOrderIn(BaseModel):
     instructions: str = ""
 
 
+class WorkOrderUpdate(BaseModel):
+    status: str = Field(pattern="^(assigned|on_site|done)$")
+
+
 class ChatIn(BaseModel):
     message: str
     history: list[dict] = []
@@ -55,6 +59,7 @@ def network():
 
 @app.post("/api/readings")
 def post_frame(f: Frame):
+    iot.touch(f.pressures, f.ts.replace(tzinfo=None), source="api")
     return get_service().ingest_frame(f.district, f.ts.replace(tzinfo=None), f.pressures, f.flow_m3h)
 
 
@@ -63,7 +68,10 @@ def iotda_push(msg: dict):
     """Target of the IoTDA data-forwarding rule (HTTP push)."""
     svc = get_service()
     results = []
-    for r in iot.parse_iotda(msg):
+    readings = iot.parse_iotda(msg)
+    if readings:
+        cache.set("iotda:last", readings[-1]["ts"])
+    for r in readings:
         frame = iot.add_reading(r, svc.pipe.sensors)
         if frame:
             results.append(svc.ingest_frame(frame["district"], frame["ts"], frame["pressures"], frame["flow_m3h"]))
@@ -72,11 +80,20 @@ def iotda_push(msg: dict):
 
 @app.get("/api/stations")
 def stations():
-    svc = get_service()
-    latest = cache.get(f"latest:{svc.monitors and next(iter(svc.monitors)) or 'D1'}", {})
-    status = cache.get("stations", {})
-    return [{"node": n, "pressure_m": latest.get("pressures", {}).get(n), **status.get(f"AQ-{n}", {})}
-            for n in svc.pipe.sensors]
+    return get_service().station_status()
+
+
+@app.get("/api/stations/{node}")
+def station(node: str, last: int = 96):
+    try:
+        return get_service().station(node, last)
+    except KeyError:
+        raise HTTPException(404, "station not found")
+
+
+@app.get("/api/system")
+def system():
+    return get_service().system()
 
 
 @app.get("/api/alerts")
@@ -106,8 +123,16 @@ def isolate(node: str):
 
 
 @app.get("/api/workorders")
-def work_orders():
-    return get_service().work_orders()
+def work_orders(status: str | None = None):
+    return get_service().work_orders(status)
+
+
+@app.patch("/api/workorders/{wo_id}")
+def update_work_order(wo_id: int, u: WorkOrderUpdate):
+    try:
+        return get_service().update_work_order(wo_id, u.status)
+    except KeyError:
+        raise HTTPException(404, "work order not found")
 
 
 @app.post("/api/workorders")
@@ -126,6 +151,11 @@ def series(district: str, last: int = 96):
 @app.get("/api/kpis")
 def kpis():
     return {**get_service().kpis(), "notifications": notify.SENT[-5:]}
+
+
+@app.get("/api/notifications")
+def notifications(limit: int = 20):
+    return notify.SENT[-limit:][::-1]
 
 
 @app.post("/api/agent/chat")

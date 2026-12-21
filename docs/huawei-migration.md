@@ -36,7 +36,7 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
    `python -m dataset.fetch && python -m dataset.simulate` and
    `obsutil cp -r dataset/ obs://aqualeak-<team>/dataset/`.
 3. **Train on ModelArts.** Open a CPU notebook, clone the repo, `pip install -r requirements.txt`,
-   run `python -m ai.train && python -m ai.evaluate_leakdb && python -m ai.report`.
+   run `export AQUALEAK_TRAINED_ON=modelarts && python -m ai.train && python -m ai.evaluate_leakdb && python -m ai.report`.
    Copy `ai/artifacts/` back to the repo (or to OBS). Take screenshots for the form (Question 2).
 4. **Infrastructure.** `cd infra/huawei/terraform`, set `db_password` / `redis_password`
    (`terraform.tfvars`, git-ignored), pick trial flavors, then `terraform plan` -> review -> `terraform apply`.
@@ -54,6 +54,14 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
    says `mode: llm`, and the tools it called are listed under it.
 10. **Smoke test from your laptop:** `python -m middleware.replay --cls burst --url http://<eip>:8000 --iotda`
     -> a critical alert on the dashboard and an SMS.
+
+## Proof on the dashboard
+
+The **Huawei Cloud** tab of the dashboard (`GET /api/system`) shows, for each service, whether the running
+API really uses it: RDS (`DATABASE_URL` is PostgreSQL), DCS (`REDIS_URL` set), SMN (`NOTIFY_MODE=smn`),
+MaaS (`LLM_*` set), IoTDA (`IOTDA_ENDPOINT` set, plus the time of the last forwarded message) and ModelArts
+(models trained with `AQUALEAK_TRAINED_ON=modelarts`). The chips in the header turn red when a service is live.
+Take a screenshot of this tab after step 10 for the entry form.
 
 ## Things to check yourself (they change often)
 

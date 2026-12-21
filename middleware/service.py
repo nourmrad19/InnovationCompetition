@@ -17,7 +17,11 @@ from middleware.db import Alert, Reading, WorkOrder, as_dict, init_db, session, 
 from middleware.settings import settings
 
 RANK = {"ignore": 0, "info": 1, "maintenance": 2, "medium": 3, "high": 4, "critical": 5}
-BASELINE_AWARENESS_H = 72   # report: without monitoring a leak is typically found after days
+BASELINE_AWARENESS_H = 72
+WO_STATUSES = ("assigned", "on_site", "done")
+STALE_S = 2 * 3600          # no reading for 2 h (4 slots) -> station flagged
+LOW_BATTERY_V = 3.5
+WEAK_RSSI_DBM = -115   # report: without monitoring a leak is typically found after days
 
 
 class AquaLeakService:
@@ -48,7 +52,7 @@ class AquaLeakService:
                   "diameter_mm": round(p.diameter * 1000), "length_m": round(p.length)}
                  for pid, p in self._wn.pipes()]
         return {"district": settings.district, "nodes": nodes, "pipes": pipes,
-                "stations": self.pipe.sensors, "note": "LeakDB Hanoi benchmark network, drawn over Sousse for the demo"}
+                "stations": self.pipe.sensors, "note": "réseau de référence LeakDB (Hanoï), placé sur Sousse pour la démo"}
 
     def isolate(self, node: str) -> dict:
         """Pipes to close around `node` and who loses water (graph analysis)."""
@@ -163,11 +167,11 @@ class AquaLeakService:
                 cands = a.details.get("candidates") or []
                 if cands:
                     iso = self.isolate(cands[0]["node"])
-                    instructions = (f"Go to node {cands[0]['node']} (then {', '.join(c['node'] for c in cands[1:])}). "
-                                    f"To isolate: close pipes {', '.join(iso['close_pipes'])}. "
-                                    f"Confirm with an acoustic listening stick before digging.")
+                    instructions = (f"Aller au nœud {cands[0]['node']} (puis {', '.join(c['node'] for c in cands[1:])}). "
+                                    f"Pour isoler : fermer les conduites {', '.join(iso['close_pipes'])}. "
+                                    f"Confirmer à la tige d'écoute avant de creuser.")
                 else:
-                    instructions = f"Check event '{a.cls}' in district {a.district}."
+                    instructions = f"Vérifier l'événement '{a.cls}' dans le secteur {a.district}."
             w = WorkOrder(alert_id=alert_id, team=team, instructions=instructions)
             s.add(w)
             if a.status == "open":
@@ -175,9 +179,133 @@ class AquaLeakService:
             s.commit()
             return as_dict(w)
 
-    def work_orders(self) -> list[dict]:
+    def work_orders(self, status: str | None = None) -> list[dict]:
         with session() as s:
-            return [as_dict(w) for w in s.scalars(select(WorkOrder).order_by(WorkOrder.id.desc()))]
+            q = select(WorkOrder).order_by(WorkOrder.id.desc())
+            if status:
+                q = q.where(WorkOrder.status == status)
+            out = []
+            for w in s.scalars(q):
+                a = s.get(Alert, w.alert_id)
+                out.append({**as_dict(w), "alert": {"cls": a.cls, "priority": a.priority, "district": a.district,
+                                                    "status": a.status} if a else None})
+            return out
+
+    def update_work_order(self, wo_id: int, status: str) -> dict:
+        """Field progress: assigned -> on_site -> done. 'done' resolves the alert (label for retraining)."""
+        assert status in WO_STATUSES
+        with session() as s:
+            w = s.get(WorkOrder, wo_id)
+            if not w:
+                raise KeyError(wo_id)
+            w.status = status
+            if status == "done":
+                a = s.get(Alert, w.alert_id)
+                if a and a.status in ("open", "confirmed", "closed"):
+                    a.status = "resolved"
+                    a.closed_at = a.closed_at or utcnow()
+            s.commit()
+            return as_dict(w)
+
+    # ---------------- stations ----------------
+    def _now(self, district: str | None = None) -> datetime | None:
+        """'Now' for staleness = time of the latest frame (replays run on simulated dates)."""
+        ts = cache.get(f"latest:{district or settings.district}", {}).get("ts")
+        return datetime.fromisoformat(ts) if ts else None
+
+    def station_status(self, district: str | None = None) -> list[dict]:
+        district = district or settings.district
+        latest = cache.get(f"latest:{district}", {})
+        status = cache.get("stations", {})
+        now = self._now(district)
+        faulty = set()
+        with session() as s:
+            for a in s.scalars(select(Alert).where(Alert.cls == "sensor_fault",
+                                                   Alert.status.in_(("open", "confirmed")))):
+                if a.details.get("faulty_sensor"):
+                    faulty.add(str(a.details["faulty_sensor"]))
+        out = []
+        for n in self.pipe.sensors:
+            st = status.get(f"AQ-{n}", {})
+            seen = datetime.fromisoformat(st["last_seen"]) if st.get("last_seen") else None
+            issues = []
+            if n in faulty:
+                issues.append("sensor_fault")
+            if seen is None:
+                issues.append("no_data")
+            elif now and (now - seen).total_seconds() > STALE_S:
+                issues.append("stale")
+            if st.get("battery_v") is not None and st["battery_v"] < LOW_BATTERY_V:
+                issues.append("low_battery")
+            if st.get("rssi_dbm") is not None and st["rssi_dbm"] < WEAK_RSSI_DBM:
+                issues.append("weak_signal")
+            lat, lon = self._geo[n]
+            out.append({"node": n, "station": f"AQ-{n}", "lat": lat, "lon": lon,
+                        "pressure_m": latest.get("pressures", {}).get(n),
+                        "battery_v": st.get("battery_v"), "rssi_dbm": st.get("rssi_dbm"), "temp_c": st.get("temp_c"),
+                        "last_seen": st.get("last_seen"), "source": st.get("source", "iotda" if st else None),
+                        "issues": issues, "state": "ok" if not issues else issues[0]})
+        return out
+
+    def station(self, node: str, last: int = 96) -> dict:
+        if node not in self.pipe.sensors:
+            raise KeyError(node)
+        st = next(x for x in self.station_status() if x["node"] == node)
+        with session() as s:
+            rows = list(s.scalars(select(Reading).order_by(Reading.ts.desc()).limit(last)))[::-1]
+            alerts = [as_dict(a) for a in s.scalars(select(Alert).order_by(Alert.opened_at.desc()).limit(200))
+                      if str(a.details.get("faulty_sensor")) == node
+                      or node in [c["node"] for c in (a.details.get("candidates") or [])]]
+        p = [r.pressures.get(node) for r in rows]
+        vals = np.array([v for v in p if v is not None], dtype=float)
+        # normal band per time of day (same half-hour slot), from all stored history
+        band = self._normal_band(node, [r.ts for r in rows])
+        return {**st, "ts": [r.ts.isoformat() for r in rows], "pressure_m": p,
+                "normal_low": band[0], "normal_high": band[1],
+                "stats": {"min": round(float(vals.min()), 2), "max": round(float(vals.max()), 2),
+                          "mean": round(float(vals.mean()), 2)} if len(vals) else None,
+                "alerts": alerts[:20]}
+
+    def _normal_band(self, node: str, ts: list[datetime]) -> tuple[list, list]:
+        with session() as s:
+            hist = [(r.ts, r.pressures.get(node)) for r in s.scalars(select(Reading).order_by(Reading.ts.desc()).limit(2000))]
+        by_slot: dict[int, list[float]] = {}
+        for t, v in hist:
+            if v is not None:
+                by_slot.setdefault(t.hour * 2 + t.minute // 30, []).append(v)
+        lo, hi = [], []
+        for t in ts:
+            v = by_slot.get(t.hour * 2 + t.minute // 30, [])
+            if len(v) >= 3:
+                q = np.percentile(v, [10, 90])
+                lo.append(round(float(q[0]), 2)); hi.append(round(float(q[1]), 2))
+            else:
+                lo.append(None); hi.append(None)
+        return lo, hi
+
+    # ---------------- Huawei Cloud services in use ----------------
+    def system(self) -> dict:
+        db = settings.database_url.split(":", 1)[0]
+        iot_last = cache.get("iotda:last")
+        return {"services": [
+            {"id": "iotda", "name": "IoTDA", "short": "IoTDA", "role": "Réception des mesures des stations",
+             "cloud": bool(settings.iotda_endpoint),
+             "detail": (f"dernier message {iot_last}" if iot_last else "aucun message reçu")
+             + ("" if settings.iotda_endpoint else " (format IoTDA, envoi local)")},
+            {"id": "rds", "name": "RDS for PostgreSQL", "short": "RDS", "role": "Historique, alertes, ordres de travail",
+             "cloud": db.startswith("postgres"), "detail": "PostgreSQL" if db.startswith("postgres") else "SQLite local"},
+            {"id": "dcs", "name": "DCS for Redis", "short": "DCS", "role": "Dernières valeurs, état des stations",
+             "cloud": bool(settings.redis_url), "detail": "Redis" if settings.redis_url else "cache mémoire local"},
+            {"id": "smn", "name": "SMN", "short": "SMN", "role": "SMS et e-mails d'alerte",
+             "cloud": settings.notify_mode == "smn", "detail": "topic SMN" if settings.notify_mode == "smn" else "console"},
+            {"id": "maas", "name": "ModelArts Studio (MaaS)", "short": "MaaS", "role": "Assistant d'exploitation",
+             "cloud": bool(settings.llm_base_url and settings.llm_api_key),
+             "detail": settings.llm_model if settings.llm_base_url and settings.llm_api_key else "mode hors ligne"},
+            {"id": "modelarts", "name": "ModelArts", "short": "ModelArts", "role": "Modèles de détection et classification",
+             "cloud": "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower(),
+             "detail": ("entraînés sur " + self.pipe.meta["trained_on"]) if "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower()
+             else "entraînés en local"},
+        ]}
 
     def series(self, district: str, last: int = 96) -> dict:
         with session() as s:

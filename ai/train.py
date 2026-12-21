@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -162,7 +163,8 @@ def main() -> None:
     joblib.dump({"ae": ae, "threshold": thr}, args.out / "detector.joblib")
     clf.save_model(args.out / "classifier.json")
     np.savez_compressed(args.out / "sensitivity.npz", S=sens["S"], nodes=np.array(nodes), coords=sens["coords"])
-    meta = {"score_scales": scales, "sensors": sensors, "sensor_idx": [int(i) for i in sensor_idx], "consecutive": 2,
+    meta = {"trained_on": os.environ.get("AQUALEAK_TRAINED_ON", "local"),
+            "trained_at": time.strftime("%Y-%m-%d %H:%M"), "score_scales": scales, "sensors": sensors, "sensor_idx": [int(i) for i in sensor_idx], "consecutive": 2,
             "coverage_curve": curve, "feature_names": FEATURE_NAMES, "classes": CLASSES,
             "timestep_min": 30, "reference_days": REFERENCE_DAYS, "network": "Hanoi_CMH (LeakDB)"}
     (args.out / "pipeline.json").write_text(json.dumps(meta, indent=2))

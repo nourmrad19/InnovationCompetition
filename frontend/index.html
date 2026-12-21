@@ -1,41 +1,122 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AquaLeak - network monitoring</title>
+<title>AquaLeak - supervision du réseau d'eau</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header>
-  <div class="brand"><span class="drop"></span>AquaLeak <small>District <b id="district">D1</b></small></div>
-  <div id="clock" class="muted"></div>
+  <div class="brand"><span class="drop"></span>AquaLeak <small>Secteur <b id="district">D1</b></small></div>
+  <div id="cloud-chips" class="chips" title="Services Huawei Cloud utilisés"></div>
+  <div class="right"><span id="live" class="live">●</span> <span id="clock" class="muted"></span></div>
 </header>
 
 <section class="kpis">
-  <div class="kpi"><span id="k-open">-</span><label>Open alerts</label></div>
-  <div class="kpi crit"><span id="k-crit">-</span><label>Critical</label></div>
-  <div class="kpi"><span id="k-leaks">-</span><label>Confirmed leaks</label></div>
-  <div class="kpi"><span id="k-fa">-</span><label>False-alarm rate</label></div>
-  <div class="kpi"><span id="k-saved">-</span><label>Water saved (m³, est.)</label></div>
-  <div class="kpi"><span id="k-st">-</span><label>Stations</label></div>
+  <div class="kpi"><span id="k-open">-</span><label>Alertes ouvertes</label></div>
+  <div class="kpi crit"><span id="k-crit">-</span><label>Critiques</label></div>
+  <div class="kpi"><span id="k-leaks">-</span><label>Fuites confirmées</label></div>
+  <div class="kpi"><span id="k-fa">-</span><label>Taux de fausses alertes</label></div>
+  <div class="kpi ok"><span id="k-saved">-</span><label>Eau sauvée (m³, estimation)</label></div>
+  <div class="kpi"><span id="k-st">-</span><label>Stations en service</label></div>
+  <div class="kpi"><span id="k-wo">-</span><label>Interventions en cours</label></div>
 </section>
 
-<main>
-  <section class="card map-card"><h2>Network map</h2><div id="map"></div>
-    <p class="muted small" id="map-note"></p></section>
+<nav class="tabs">
+  <button data-tab="sup" class="on">Supervision</button>
+  <button data-tab="stations">Stations</button>
+  <button data-tab="wo">Interventions</button>
+  <button data-tab="cloud">Huawei Cloud</button>
+</nav>
 
-  <section class="card alerts-card"><h2>Alerts</h2><ul id="alerts"></ul></section>
+<!-- 1. Supervision: carte, alertes, courbes, assistant -->
+<main id="tab-sup" class="tab on">
+  <section class="card map-card">
+    <div class="row"><h2>Carte du réseau</h2><button id="clear-iso" class="small hidden">Effacer l'isolement</button></div>
+    <div id="map"></div>
+    <div class="legend small">
+      <span><i class="dot st-ok"></i>Station OK</span><span><i class="dot st-warn"></i>Station à vérifier</span>
+      <span><i class="dot st-bad"></i>Station en panne / silencieuse</span><span><i class="ring"></i>Zone probable de fuite</span>
+      <span><i class="pipe-close"></i>Conduites à fermer</span><span><i class="dot nowater"></i>Sans eau pendant l'isolement</span>
+    </div>
+    <p class="muted small" id="map-note"></p>
+    <div id="iso-box" class="iso hidden"></div>
+  </section>
 
-  <section class="card chart-card"><h2>Inlet flow &amp; anomaly score <small class="muted">last 48 h</small></h2>
-    <div id="chart"></div></section>
+  <section class="card alerts-card">
+    <div class="row"><h2>Alertes</h2>
+      <select id="alert-filter"><option value="">Toutes</option><option value="open">Ouvertes</option>
+        <option value="confirmed">Confirmées</option><option value="resolved">Résolues</option>
+        <option value="false_alarm">Fausses alertes</option></select></div>
+    <ul id="alerts"></ul>
+  </section>
 
-  <section class="card chat-card"><h2>Ops assistant</h2>
+  <section class="card chart-card">
+    <h2>Débit d'entrée et score d'anomalie <small class="muted">48 dernières heures</small></h2>
+    <div id="chart"></div>
+  </section>
+
+  <section class="card chart-card">
+    <h2>Pression par station <small class="muted">mètres de colonne d'eau</small></h2>
+    <div id="chart-p"></div>
+  </section>
+
+  <section class="card chat-card wide">
+    <h2>Assistant d'exploitation <small id="agent-mode" class="muted"></small></h2>
     <div id="chat"></div>
-    <form id="chat-form"><input id="chat-in" placeholder="Ask: why was the last alert raised? / quelles vannes fermer ?" autocomplete="off">
-      <button>Send</button></form></section>
+    <form id="chat-form"><input id="chat-in" placeholder="Ex. : pourquoi la dernière alerte ? / quelles vannes fermer ?" autocomplete="off">
+      <button>Envoyer</button></form>
+  </section>
 </main>
+
+<!-- 2. Stations -->
+<main id="tab-stations" class="tab one">
+  <section class="card">
+    <h2>État des stations</h2>
+    <table class="tbl" id="st-table"><thead><tr><th>Station</th><th>État</th><th>Pression (m)</th><th>Batterie</th>
+      <th>Signal</th><th>Temp.</th><th>Dernière mesure</th><th>Source</th></tr></thead><tbody></tbody></table>
+    <p class="muted small">Cliquez sur une station pour ouvrir sa page. Batterie faible &lt; 3,5 V, signal faible &lt; -115 dBm,
+      silencieuse = aucune mesure depuis 2 h. Les mesures de batterie et de signal arrivent par IoTDA.</p>
+  </section>
+</main>
+
+<!-- 3. Interventions -->
+<main id="tab-wo" class="tab">
+  <section class="card">
+    <h2>Ordres de travail</h2>
+    <table class="tbl" id="wo-table"><thead><tr><th>N°</th><th>Alerte</th><th>Équipe</th><th>Créé le</th><th>Instructions</th>
+      <th>Statut</th><th></th></tr></thead><tbody></tbody></table>
+  </section>
+  <section class="card">
+    <h2>Notifications envoyées <small class="muted">SMS / e-mail via SMN</small></h2>
+    <ul id="notif" class="plain"></ul>
+  </section>
+</main>
+
+<!-- 4. Huawei Cloud -->
+<main id="tab-cloud" class="tab one">
+  <section class="card">
+    <h2>Services Huawei Cloud</h2>
+    <p class="muted small">Chaque brique tourne en local par défaut et passe sur Huawei Cloud en remplissant <code>.env</code>
+      (voir <code>docs/huawei-migration.md</code>). Cette page montre ce qui est réellement branché.</p>
+    <div class="flow small">Station ESP32 → <b>IoTDA</b> → API sur <b>ECS</b> → <b>RDS</b> + <b>DCS Redis</b> → modèles
+      (<b>ModelArts</b>) → <b>SMN</b> → équipes · assistant <b>MaaS</b></div>
+    <div id="cloud-grid" class="grid3"></div>
+  </section>
+</main>
+
+<!-- Page d'une station (panneau latéral) -->
+<aside id="drawer" class="drawer hidden">
+  <div class="row"><h2 id="d-title">Station</h2><button id="d-close">✕</button></div>
+  <div id="d-state" class="small"></div>
+  <div id="d-chart"></div>
+  <div id="d-stats" class="small muted"></div>
+  <h3>Alertes liées</h3>
+  <ul id="d-alerts" class="plain small"></ul>
+  <button id="d-locate">Voir sur la carte</button>
+</aside>
 
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>

@@ -23,6 +23,8 @@ class Settings:
     smn_topic_urn: str = field(default_factory=lambda: _env("SMN_TOPIC_URN"))
     hw_ak: str = field(default_factory=lambda: _env("HUAWEICLOUD_SDK_AK"))
     hw_sk: str = field(default_factory=lambda: _env("HUAWEICLOUD_SDK_SK"))
+    # IoTDA instance (set once devices are registered; also used by infra/huawei/iotda_setup.py)
+    iotda_endpoint: str = field(default_factory=lambda: _env("IOTDA_ENDPOINT"))
     # LLM for the ops agent: any OpenAI-compatible endpoint (ModelArts Studio MaaS)
     llm_base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL"))
     llm_api_key: str = field(default_factory=lambda: _env("LLM_API_KEY"))
