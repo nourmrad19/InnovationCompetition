@@ -71,5 +71,15 @@ def add_reading(reading: dict, stations: list[str], district: str | None = None)
 def _status(r: dict) -> None:
     keys = ("battery_v", "rssi_dbm", "temp_c")
     st = cache.get("stations", {})
-    st[r["device"]] = {"last_seen": r["ts"], **{k: r[k] for k in keys if k in r}}
+    st[r["device"]] = {**st.get(r["device"], {}), "last_seen": r["ts"], "source": "iotda",
+                       **{k: r[k] for k in keys if k in r}}
+    cache.set("stations", st)
+
+
+def touch(pressures: dict, ts: datetime, source: str = "api") -> None:
+    """Whole frames posted to /api/readings: mark each station as seen (no health data)."""
+    st = cache.get("stations", {})
+    for n in pressures:
+        dev = f"AQ-{n}"
+        st[dev] = {**st.get(dev, {}), "last_seen": ts, "source": source}
     cache.set("stations", st)

@@ -6,6 +6,7 @@ Subscribe the on-call technician's phone and the team e-mail to the topic in the
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from middleware.settings import settings
 
@@ -13,19 +14,30 @@ log = logging.getLogger("aqualeak.notify")
 SENT: list[dict] = []           # kept for tests and the dashboard "last notifications"
 
 
+CLS_FR = {"burst": "casse", "growing_leak": "fuite qui s'aggrave", "background_leak": "fuite de fond",
+          "unusual_consumption": "consommation inhabituelle", "operational_change": "manoeuvre vanne/pompe",
+          "sensor_fault": "panne de capteur"}
+PRIO_FR = {"critical": "CRITIQUE", "high": "HAUTE", "medium": "MOYENNE", "info": "INFO",
+           "maintenance": "MAINTENANCE", "ignore": "IGNOREE"}
+
+
 def format_alert(alert: dict) -> tuple[str, str]:
+    """French text: the SMS goes to Tunisian field teams."""
     d = alert.get("details", {})
-    cands = ", ".join(c["node"] for c in d.get("candidates", [])[:3]) or "n/a"
-    subject = f"[AquaLeak] {alert['priority'].upper()} - {alert['cls'].replace('_', ' ')} in {alert['district']}"
-    body = (f"{subject}\nConfidence {alert['confidence']:.0%}. Flow change {d.get('flow_change_pct', 0)} %, "
-            f"pressure change {d.get('pressure_change_m', 0)} m.\nMost likely sections: {cands}.\n"
-            f"Open alert #{alert['id']} on the dashboard.")
+    cands = ", ".join(c["node"] for c in d.get("candidates", [])[:3]) or "n/d"
+    subject = (f"[AquaLeak] {PRIO_FR.get(alert['priority'], alert['priority'].upper())} - "
+               f"{CLS_FR.get(alert['cls'], alert['cls'])} secteur {alert['district']}")
+    body = (f"{subject}\nConfiance {alert['confidence']:.0%}. Variation de debit {d.get('flow_change_pct', 0)} %, "
+            f"de pression {d.get('pressure_change_m', 0)} m.\nTroncons les plus probables : noeuds {cands}.\n"
+            f"Alerte n°{alert['id']} sur le tableau de bord.")
     return subject, body
 
 
 def send(alert: dict) -> None:
     subject, body = format_alert(alert)
-    SENT.append({"alert_id": alert["id"], "subject": subject})
+    SENT.append({"alert_id": alert["id"], "subject": subject, "priority": alert.get("priority"),
+                 "channel": "smn" if settings.notify_mode == "smn" else "console",
+                 "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")})
     if settings.notify_mode != "smn":
         log.warning(body)
         return
