@@ -68,6 +68,7 @@ button.ghost{background:transparent}
 select,input{font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
 
 /* ---------- map ---------- */
+.tiles-soft{filter:grayscale(.85) brightness(1.08) contrast(.9) sepia(.15) hue-rotate(170deg)}
 .drop-pin svg{filter:drop-shadow(0 2px 3px rgba(0,49,97,.35))}
 .drop-pin text{font:700 8px Montserrat;fill:#fff}
 .res-pin span{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:var(--grad);color:#fff;font:800 12px Montserrat;

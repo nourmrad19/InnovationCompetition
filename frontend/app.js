@@ -41,23 +41,26 @@ function go(t) {
   document.querySelectorAll(".nav button").forEach(x => x.classList.toggle("on", x.dataset.tab === t));
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x.id === "tab-" + t));
   $("page-title").textContent = TITLES[t];
-  setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize()); }, 30);
+  setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize());
+    if (t === "valves" && !vPlan) maps.valves.fit(); }, 30);
   refresh();
 }
 
 // ---------------------------------------------------------------- maps
 function baseMap(el) {
   const map = L.map(el, {zoomControl:true, attributionControl:true});
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-    {maxZoom:19, attribution:"© OpenStreetMap · © CARTO"}).addTo(map);
+  // OpenStreetMap tiles, washed out in CSS (.tiles-soft) to match the SABIL colours; no API key needed
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {maxZoom:19, className:"tiles-soft", attribution:"© OpenStreetMap"}).addTo(map);
   net.pipes.forEach(p => L.polyline([pos[p.from], pos[p.to]], {color:BRAND.deep, weight:1.5 + p.diameter_mm / 200, opacity:.55})
     .bindTooltip(`Conduite ${p.id} · Ø${p.diameter_mm} mm · ${p.length_m} m`).addTo(map));
   net.nodes.forEach(n => {
     if (n.type === "Reservoir") L.marker(pos[n.id], {icon:L.divIcon({className:"res-pin", html:"<span>R</span>", iconSize:[26, 26]})})
       .bindTooltip("Réservoir + compteur d'entrée").addTo(map);
   });
-  map.fitBounds(Object.values(pos), {padding:[20, 20]});
-  return {map, cands:L.layerGroup().addTo(map), iso:L.layerGroup().addTo(map), nodes:L.layerGroup().addTo(map)};
+  const fit = () => { map.invalidateSize(); map.fitBounds(Object.values(pos), {padding:[30, 30]}); };
+  fit(); setTimeout(fit, 300); window.addEventListener("load", fit);
+  return {fit, map, cands:L.layerGroup().addTo(map), iso:L.layerGroup().addTo(map), nodes:L.layerGroup().addTo(map)};
 }
 
 async function initMaps() {
