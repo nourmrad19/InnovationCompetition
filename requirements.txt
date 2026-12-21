@@ -1,11 +1,12 @@
 # Core (AI + dataset)
-numpy>=1.26
-pandas>=2.1
-wntr>=1.2          # EPANET hydraulic simulation
+numpy==2.5.3
+pandas==3.0.5
+wntr==1.5.0         # EPANET hydraulic simulation
 six                # needed by wntr 1.5 but not declared by it
-scikit-learn>=1.4
-xgboost>=2.0
-joblib>=1.3
+scikit-learn==1.9.1     # same version as the saved models in ai/artifacts
+scipy==1.18.1
+xgboost==3.4.1
+joblib==1.6.0
 # Middleware
 fastapi>=0.110
 uvicorn>=0.29
