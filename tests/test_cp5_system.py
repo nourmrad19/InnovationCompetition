@@ -36,16 +36,21 @@ def test_redis_cache_against_redis_protocol():
 
 
 def test_end_to_end_iotda_path_and_dashboard():
+    """The weeks before the burst go in as whole frames (fast); the days around it as one IoTDA message per device."""
     client = TestClient(app)
-    pipe = get_service().pipe
     alerts = []
-    for _, fr in frames("operational_change", 5, pipe.sensor_idx, pipe.sensors, datetime(2027, 3, 1)):
-        fr["district"] = "D9"
-        for m in iotda_messages(fr):
+    for lab, fr in frames("burst", 10, datetime(2027, 3, 1)):
+        t = (datetime.fromisoformat(fr["ts"]) - datetime(2027, 3, 1)).total_seconds() / 1800
+        if t < lab["onset"] - 48:
+            assert client.post("/api/readings", json=fr).json()["accepted"]
+            continue
+        for m in iotda_messages(fr):                 # IoTDA frames go to the default district, D1
             r = client.post("/iot/iotda", json=m).json()
-        alerts += [f["alert"] for f in r["frames"] if f.get("alert")]
-    # iotda frames go to the default district; an operational change must be recognised
-    assert alerts and alerts[-1]["cls"] == "operational_change" and alerts[-1]["priority"] == "ignore"
+            alerts += [f["alert"] for f in r["frames"] if f.get("alert")]
+        if t > lab["onset"] + 48:
+            break
+    assert alerts and alerts[-1]["cls"] == "burst" and alerts[-1]["priority"] == "critical"
+    assert get_service().monitors["D1"].t > lab["onset"]
     html = client.get("/").text
     assert "SABIL" in html and client.get("/static/img/sabil-logo.png").status_code == 200 and client.get("/static/app.js").status_code == 200
 
@@ -53,21 +58,7 @@ def test_end_to_end_iotda_path_and_dashboard():
 def test_repo_layout_and_docs():
     for p in ["dataset", "ai", "agents/skills", "middleware", "frontend", "firmware", "infra", "docs", "tests"]:
         assert (ROOT / p).exists(), p
-    for d in ["architecture.md", "huawei-migration.md", "checkpoints.md", "dev-log.md"]:
+    for d in ["architecture.md", "huawei-migration.md", "checkpoints.md", "dev-log.md", "metrics-ltown.md"]:
         assert (ROOT / "docs" / d).exists(), d
     json.loads((ROOT / "infra/huawei/iotda_product_model.json").read_text())
 
-
-def test_replaying_twice_through_iotda_raises_a_new_siren_alert():
-    """Demo case: the same week is replayed again without restarting the API."""
-    client = TestClient(app)
-    pipe = get_service().pipe
-    def run():
-        for _, fr in frames("burst", 11, pipe.sensor_idx, pipe.sensors, datetime(2027, 5, 1)):
-            for m in iotda_messages(fr):
-                client.post("/iot/iotda", json=m)
-    run()
-    last = client.get("/api/events").json()["last"]
-    run()
-    ev = client.get(f"/api/events?after={last}").json()["events"]
-    assert any(e["why"] == "new" for e in ev) and any(e["siren"] == "burst" for e in ev), ev

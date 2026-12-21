@@ -17,14 +17,12 @@ from middleware.app import app
 from middleware.replay import frames
 from middleware.service import get_service
 
-
 @pytest.fixture(scope="module", autouse=True)
 def seeded():
     client = TestClient(app)
-    pipe = get_service().pipe
-    if not get_service().alerts():
-        for _, fr in frames("burst", 21, pipe.sensor_idx, pipe.sensors, datetime(2027, 1, 11)):
-            client.post("/api/readings", json=fr)
+    if not any(a["cls"] == "burst" for a in get_service().alerts()):
+        for _, fr in frames("burst", 10, datetime(2027, 1, 11)):
+            client.post("/api/readings", json={**fr, "district": "C4"})
     return client
 
 
@@ -45,6 +43,10 @@ def test_offline_status_and_explain():
 def test_offline_french_isolation():
     r = OpsAgent().chat("quelles vannes fermer pour isoler la fuite ?")
     assert "conduites" in r["reply"]
+    aid = get_service().alerts()[-1]["id"]
+    r = OpsAgent().chat(f"isoler la fuite de l'alerte {aid}")      # a number is an alert, not a node
+    node = r["tool_calls"][-1]["args"]["node"]
+    assert node.startswith("n") and node in r["reply"] and "conduites" in r["reply"]
 
 
 def test_llm_tool_calling_loop(monkeypatch):

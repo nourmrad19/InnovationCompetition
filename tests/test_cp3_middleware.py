@@ -1,12 +1,19 @@
-"""Checkpoint 3 - middleware API. Run: pytest tests/test_cp3_middleware.py -q"""
+"""Checkpoint 3 - middleware API on L-Town. Run: pytest tests/test_cp3_middleware.py -q
+
+A simulated burst is replayed through the API, then alerts, feedback, work orders, KPIs, the isolation plan,
+the dashboard pages and the live events are checked. tests/test_ltown_service.py covers restarts, repairs,
+per-minute station reports and alert stability."""
 from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
+from dataset.config import LTOWN_PRESSURE
 from middleware import iot
 from middleware.app import app
 from middleware.replay import frames, iotda_messages
+
+DISTRICT = "C3"
 
 
 @pytest.fixture(scope="module")
@@ -16,11 +23,10 @@ def client():
 
 @pytest.fixture(scope="module")
 def burst_run(client):
-    pipe = client.app and __import__("middleware.service", fromlist=["x"]).get_service().pipe
     alerts = []
-    for lab, fr in frames("burst", 21, pipe.sensor_idx, pipe.sensors, datetime(2027, 1, 11)):
-        r = client.post("/api/readings", json=fr).json()
-        assert r["accepted"]
+    for lab, fr in frames("burst", 10, datetime(2027, 1, 11)):
+        r = client.post("/api/readings", json={**fr, "district": DISTRICT}).json()
+        assert r["accepted"], r
         if r["alert"]:
             alerts.append(r["alert"])
     return lab, alerts
@@ -28,9 +34,9 @@ def burst_run(client):
 
 def test_health_and_network(client):
     h = client.get("/api/health").json()
-    assert h["status"] == "ok" and len(h["stations"]) >= 4
+    assert h["status"] == "ok" and h["network"] == "ltown" and h["stations"] == LTOWN_PRESSURE
     net = client.get("/api/network").json()
-    assert len(net["nodes"]) == 32 and len(net["pipes"]) == 34
+    assert len(net["nodes"]) == 785 and len(net["pipes"]) == 909
     assert all(-90 < n["lat"] < 90 for n in net["nodes"])
 
 
@@ -52,36 +58,45 @@ def test_feedback_workorder_and_kpis(client, burst_run):
 
 
 def test_series_and_isolation(client, burst_run):
-    s = client.get("/api/series/D1?last=48").json()
+    s = client.get(f"/api/series/{DISTRICT}?last=48").json()
     assert len(s["flow_m3h"]) == 48 and s["threshold"] > 0
-    iso = client.get("/api/isolate/20").json()
-    assert iso["close_pipes"] and "20" in iso["nodes_without_water"]
+    node = burst_run[1][0]["details"]["candidates"][0]["node"]
+    iso = client.get(f"/api/isolate/{node}").json()
+    assert iso["close_pipes"] and node in iso["nodes_without_water"]
 
 
 def test_iotda_messages_build_frames():
-    fr = {"district": "D1", "ts": "2027-01-11T10:30:00", "pressures": {"31": 50.0, "16": 51.0}, "flow_m3h": 4000.0}
+    fr = {"district": "D1", "ts": "2027-01-11T10:30:00", "pressures": {"n1": 50.0, "n4": 51.0},
+          "flow_m3h": 180.0, "pump_m3h": 40.0, "tank_m": 3.2}
+    later = {**fr, "ts": "2027-01-11T11:00:00"}          # the next slot closes the previous one
     frame = None
-    for m in iotda_messages(fr):
+    for m in iotda_messages(fr) + iotda_messages(later):
         for r in iot.parse_iotda(m):
-            frame = iot.add_reading(r, ["31", "16"], district="T") or frame
-    assert frame and frame["flow_m3h"] == 4000.0 and frame["pressures"]["16"] == 51.0
+            frame = iot.add_reading(r, ["n1", "n4"], district="T") or frame
+    assert frame and frame["pressures"]["n4"] == 51.0 and frame["missing"] == []
+    assert frame["flow_m3h"] == pytest.approx(180.0) and frame["pump_m3h"] == 40.0 and frame["tank_m"] == 3.2
     assert frame["ts"] == datetime(2027, 1, 11, 10, 30)
+    # a replay that starts again days earlier opens a new slot instead of being ignored as late
+    again = {**fr, "ts": "2027-01-01T10:30:00"}
+    for m in iotda_messages(again):
+        for r in iot.parse_iotda(m):
+            iot.add_reading(r, ["n1", "n4"], district="T")
+    assert iot.cache.get("slot:T")["slot"] == "2027-01-01T10:30:00"
 
 
 def test_dashboard_stations_and_station_page(client, burst_run):
     st = client.get("/api/stations").json()
-    pipe = __import__("middleware.service", fromlist=["x"]).get_service().pipe
-    assert [s["node"] for s in st] == pipe.sensors
+    assert [s["node"] for s in st] == LTOWN_PRESSURE
     assert all(s["last_seen"] and s["state"] in ("ok", "low_battery", "weak_signal", "stale", "sensor_fault") for s in st)
-    page = client.get(f"/api/stations/{pipe.sensors[0]}?last=48").json()
+    page = client.get(f"/api/stations/{LTOWN_PRESSURE[0]}?last=48").json()
     assert len(page["pressure_m"]) == 48 and len(page["normal_low"]) == 48 and page["stats"]["min"] > 0
     assert client.get("/api/stations/does-not-exist").status_code == 404
 
 
 def test_station_health_flags_from_iotda(client):
-    iot.add_reading({"device": "AQ-31", "ts": datetime(2027, 1, 18), "pressure_m": 40.0,
-                     "battery_v": 3.2, "rssi_dbm": -120}, ["31"], district="T2")
-    s = next(x for x in client.get("/api/stations").json() if x["node"] == "31")
+    iot.add_reading({"device": "AQ-n1", "ts": datetime(2027, 1, 18), "pressure_m": 40.0,
+                     "battery_v": 3.2, "rssi_dbm": -120}, ["n1"], district="T2")
+    s = next(x for x in client.get("/api/stations").json() if x["node"] == "n1")
     assert "low_battery" in s["issues"] and "weak_signal" in s["issues"] and s["source"] == "iotda"
 
 
@@ -128,7 +143,7 @@ def test_leak_zone_context(client, burst_run):
     assert c["alert"]["id"] == aid and c["leak"]["node"] and c["leak"]["est_size_m3h"] > 0
     assert c["zone"] and c["zone"][0]["pipes"] and c["isolation"]["close_pipes"]
     st = c["stations"]
-    assert len(st) == 6 and st[0]["distance_m"] <= st[-1]["distance_m"]
+    assert len(st) == 33 and st[0]["distance_m"] <= st[-1]["distance_m"]
     assert all(s["pressure_m"] is not None for s in st)
     assert c["flow"]["now_m3h"] > 0 and c["score"]["threshold"] > 0
     assert len(c["series"]["ts"]) > 48 and len(c["series"]["pressures"]) == 3
@@ -138,25 +153,12 @@ def test_leak_zone_context(client, burst_run):
 
 
 def test_iotda_telemetry_kept_for_popup():
-    fr = {"district": "D1", "ts": "2027-02-01T10:00:00", "pressures": {"31": 50.0}, "flow_m3h": 4000.0,
-          "telemetry": {"31": {"vibration": 0.42, "max_drop_bar_s": -1.2, "battery_v": 3.8, "rssi_dbm": -101, "temp_c": 21.0}}}
+    fr = {"district": "D1", "ts": "2027-02-01T10:00:00", "pressures": {"n1": 50.0}, "flow_m3h": 180.0,
+          "pump_m3h": 40.0, "tank_m": 3.2,
+          "telemetry": {"n1": {"vibration": 0.42, "max_drop_bar_s": -1.2, "battery_v": 3.8, "rssi_dbm": -101, "temp_c": 21.0}}}
     for m in iotda_messages(fr):
         for r in iot.parse_iotda(m):
-            iot.add_reading(r, ["31"], district="T3")
+            iot.add_reading(r, ["n1"], district="T3")
     from middleware.cache import cache
-    assert cache.get("stations")["AQ-31"]["vibration"] == 0.42
-    assert cache.get("telemetry:AQ-31")[-1]["max_drop_bar_s"] == -1.2
-
-
-def test_second_replay_opens_new_alert_with_siren(client, burst_run):
-    from middleware.service import get_service
-    pipe = get_service().pipe
-    last = client.get("/api/events").json()["last"]
-    new = []
-    for _, fr in frames("burst", 21, pipe.sensor_idx, pipe.sensors, datetime(2027, 1, 11)):
-        r = client.post("/api/readings", json=fr).json()
-        if r["alert"] and r["alert"]["id"] not in new and r["alert"]["id"] != burst_run[1][0]["id"]:
-            new.append(r["alert"]["id"])
-    assert new, "replaying the same week did not open a new alert"
-    ev = client.get(f"/api/events?after={last}").json()["events"]
-    assert any(e["siren"] == "burst" for e in ev)
+    assert cache.get("stations")["AQ-n1"]["vibration"] == 0.42
+    assert cache.get("telemetry:AQ-n1")[-1]["max_drop_bar_s"] == -1.2
