@@ -1,0 +1,125 @@
+From 9578fffde528ea4a05a1822336bd23249771ef0d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 12:01:31 +0100
+Subject: [PATCH 1/3] requirements: add six (wntr 1.5 imports it without
+ declaring it)
+
+---
+ requirements.txt | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/requirements.txt b/requirements.txt
+index ff46902..715f23d 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -2,6 +2,7 @@
+ numpy>=1.26
+ pandas>=2.1
+ wntr>=1.2          # EPANET hydraulic simulation
++six                # needed by wntr 1.5 but not declared by it
+ scikit-learn>=1.4
+ xgboost>=2.0
+ joblib>=1.3
+-- 
+2.43.0
+
+
+From 5577bdce9bfb54877f1a823f5d0e39d4514dc058 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 12:06:15 +0100
+Subject: [PATCH 2/3] Map: OpenStreetMap tiles (CARTO now needs a key), fit the
+ whole network on load
+
+---
+ frontend/app.js    | 13 ++++++++-----
+ frontend/style.css |  1 +
+ 2 files changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/frontend/app.js b/frontend/app.js
+index c41abd1..9541e25 100644
+--- a/frontend/app.js
++++ b/frontend/app.js
+@@ -41,23 +41,26 @@ function go(t) {
+   document.querySelectorAll(".nav button").forEach(x => x.classList.toggle("on", x.dataset.tab === t));
+   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x.id === "tab-" + t));
+   $("page-title").textContent = TITLES[t];
+-  setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize()); }, 30);
++  setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize());
++    if (t === "valves" && !vPlan) maps.valves.fit(); }, 30);
+   refresh();
+ }
+ 
+ // ---------------------------------------------------------------- maps
+ function baseMap(el) {
+   const map = L.map(el, {zoomControl:true, attributionControl:true});
+-  L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+-    {maxZoom:19, attribution:"© OpenStreetMap · © CARTO"}).addTo(map);
++  // OpenStreetMap tiles, washed out in CSS (.tiles-soft) to match the SABIL colours; no API key needed
++  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
++    {maxZoom:19, className:"tiles-soft", attribution:"© OpenStreetMap"}).addTo(map);
+   net.pipes.forEach(p => L.polyline([pos[p.from], pos[p.to]], {color:BRAND.deep, weight:1.5 + p.diameter_mm / 200, opacity:.55})
+     .bindTooltip(`Conduite ${p.id} · Ø${p.diameter_mm} mm · ${p.length_m} m`).addTo(map));
+   net.nodes.forEach(n => {
+     if (n.type === "Reservoir") L.marker(pos[n.id], {icon:L.divIcon({className:"res-pin", html:"<span>R</span>", iconSize:[26, 26]})})
+       .bindTooltip("Réservoir + compteur d'entrée").addTo(map);
+   });
+-  map.fitBounds(Object.values(pos), {padding:[20, 20]});
+-  return {map, cands:L.layerGroup().addTo(map), iso:L.layerGroup().addTo(map), nodes:L.layerGroup().addTo(map)};
++  const fit = () => { map.invalidateSize(); map.fitBounds(Object.values(pos), {padding:[30, 30]}); };
++  fit(); setTimeout(fit, 300); window.addEventListener("load", fit);
++  return {fit, map, cands:L.layerGroup().addTo(map), iso:L.layerGroup().addTo(map), nodes:L.layerGroup().addTo(map)};
+ }
+ 
+ async function initMaps() {
+diff --git a/frontend/style.css b/frontend/style.css
+index 7b35ba6..f13a58c 100644
+--- a/frontend/style.css
++++ b/frontend/style.css
+@@ -68,6 +68,7 @@ button.ghost{background:transparent}
+ select,input{font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
+ 
+ /* ---------- map ---------- */
++.tiles-soft{filter:grayscale(.85) brightness(1.08) contrast(.9) sepia(.15) hue-rotate(170deg)}
+ .drop-pin svg{filter:drop-shadow(0 2px 3px rgba(0,49,97,.35))}
+ .drop-pin text{font:700 8px Montserrat;fill:#fff}
+ .res-pin span{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:var(--grad);color:#fff;font:800 12px Montserrat;
+-- 
+2.43.0
+
+
+From 99903bb42fc8ef1d4cbaf47787f1f9ed03ddde8d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 12:07:14 +0100
+Subject: [PATCH 3/3] requirements: pin AI library versions to those the saved
+ models were built and tested with
+
+---
+ requirements.txt | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/requirements.txt b/requirements.txt
+index 715f23d..70f1714 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,11 +1,12 @@
+ # Core (AI + dataset)
+-numpy>=1.26
+-pandas>=2.1
+-wntr>=1.2          # EPANET hydraulic simulation
++numpy==2.5.3
++pandas==3.0.5
++wntr==1.5.0         # EPANET hydraulic simulation
+ six                # needed by wntr 1.5 but not declared by it
+-scikit-learn>=1.4
+-xgboost>=2.0
+-joblib>=1.3
++scikit-learn==1.9.1     # same version as the saved models in ai/artifacts
++scipy==1.18.1
++xgboost==3.4.1
++joblib==1.6.0
+ # Middleware
+ fastapi>=0.110
+ uvicorn>=0.29
+-- 
+2.43.0
+
