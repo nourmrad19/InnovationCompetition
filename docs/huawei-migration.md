@@ -10,7 +10,7 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
 | Live values, frame assembly | in-memory dict | **DCS for Redis** | `REDIS_URL=redis://:pwd@host:6379/0` |
 | Alerts to people | console log | **SMN** (SMS + e-mail topic) | `NOTIFY_MODE=smn`, `SMN_*` |
 | Ops agent brain | offline rule router | **ModelArts Studio (MaaS)**, OpenAI-compatible API | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` |
-| Model training | `python -m ai.train` | **ModelArts** notebook or training job | same script, data on OBS |
+| Model training | `python -m ai.train_ltown` | **ModelArts** notebook or training job | same script, data on OBS |
 | Datasets, raw data, artifacts | `dataset/raw`, `dataset/data` | **OBS** bucket | `obsutil cp -r` |
 | API + dashboard | `uvicorn` | **ECS** (Docker) or **CCE** | `infra/docker-compose.yml` |
 | Infrastructure | - | VPC, RDS, DCS, SMN, ECS, EIP | `infra/huawei/terraform` |
@@ -24,8 +24,8 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
   Free packages are offered only in some regions (for example CN-Hong Kong, AP-Bangkok,
   AP-Singapore, AF-Johannesburg). This repo defaults to `ap-southeast-1`; change it if your free package is elsewhere.
 - For the competition demo, keep the smallest sizes: 1 small ECS, the smallest RDS PostgreSQL
-  flavor offered as a trial, DCS Redis 128 MB single node, a few IoTDA devices.
-- ModelArts: train on the free CPU notebook flavor (training takes ~1 min on 2 CPUs).
+  flavor offered as a trial, DCS Redis 128 MB single node, a few IoTDA devices. L-Town has 37 devices (33 stations, 2 inlet meters, pump, tank).
+- ModelArts: train on the free CPU notebook flavor (L-Town was trained in 4-5 min with 14 processes; expect much longer on 2 CPUs).
 - **Delete everything after the demo**: `terraform destroy`.
 
 ## Step by step
@@ -33,10 +33,10 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
 1. **Account + keys.** Create an IAM user for the team and an access key (AK/SK).
    Install KooCLI (`hcloud`) and run `hcloud configure init`. Never commit keys; use `.env`.
 2. **Dataset on OBS.** Create a bucket `aqualeak-<team>`, then
-   `python -m dataset.fetch && python -m dataset.simulate` and
+   `python -m dataset.fetch && python -m dataset.simulate_ltown` and
    `obsutil cp -r dataset/ obs://aqualeak-<team>/dataset/`.
 3. **Train on ModelArts.** Open a CPU notebook, clone the repo, `pip install -r requirements.txt`,
-   run `export AQUALEAK_TRAINED_ON=modelarts && python -m ai.train && python -m ai.evaluate_leakdb && python -m ai.report`.
+   run `export AQUALEAK_TRAINED_ON=modelarts && python -m ai.train_ltown && python -m ai.evaluate_battledim && python -m ai.report_ltown`.
    Copy `ai/artifacts/` back to the repo (or to OBS). Take screenshots for the form (Question 2).
 4. **Infrastructure.** `cd infra/huawei/terraform`, set `db_password` / `redis_password`
    (`terraform.tfvars`, git-ignored), pick trial flavors, then `terraform plan` -> review -> `terraform apply`.
@@ -53,7 +53,7 @@ twin, and switching is **configuration, not code**: fill `.env` and redeploy.
    restart the API. Ask the dashboard assistant *"why was the last alert raised?"*: the reply now
    says `mode: llm`, and the tools it called are listed under it.
 10. **Smoke test from your laptop:** `python -m middleware.replay --cls burst --url http://<eip>:8000 --iotda`
-    -> a critical alert on the dashboard and an SMS.
+    -> a leak alert on the dashboard and an SMS.
 
 ## Live alerts and siren
 

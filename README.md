@@ -6,46 +6,58 @@ stations, an AI pipeline and an operations agent on Huawei Cloud.
 
 ## Quick start (local, no cloud account needed)
 
+Python 3.12 or newer.
+
 ```bash
 pip install -r requirements.txt
-make data      # fetch LeakDB/BattLeDIM + simulate 1,900 labelled scenarios (~1 min)
-make train     # train detector, classifier, localiser -> ai/artifacts (~1 min)
-make eval      # independent test on real LeakDB scenarios + docs/metrics.md
-make test      # checkpoints CP1-CP5
-make run       # API + dashboard on http://localhost:8000
-make replay    # in another terminal: play a pipe burst into the system
+make run            # API + dashboard on http://localhost:8000
+make replay         # in another terminal: play a simulated burst
+make replay-scada   # or: play 40 recorded days with two benchmark leaks
 ```
-On Windows without `make`, run the commands inside the Makefile directly (e.g. `python -m ai.train`).
-Trained artifacts are committed, so `make run` works right after `pip install`.
+The trained models are in the repository, so this works right after `pip install`. To rebuild them:
+
+```bash
+make data      # BattLeDIM download + 1,284 simulated scenarios (about 15 min)
+make train     # detector, classifier, signatures -> ai/artifacts/ltown (about 5 min)
+make eval      # replay the 2018 and 2019 SCADA data -> docs/metrics-ltown.md
+make test      # all tests (about 6 min)
+```
+On Windows without `make`, run the commands inside the Makefile directly (e.g. `python -m ai.train_ltown`).
+
+## Network
+
+L-Town from the BattLeDIM 2020 competition: 782 nodes, 905 pipes, 3 pressure valves, a pump and a tank, watched by
+33 pressure sensors, 2 inlet flow meters, a pump flow meter and a tank level. Two years of recorded data (2018-2019)
+contain 33 real benchmark leaks of 5 to 35 m3/h.
 
 ## What it does
 
 | Stage | How |
 |---|---|
-| Place stations | Greedy max-coverage on an EPANET sensitivity matrix (`ai/placement.py`) |
-| Detect | Autoencoder + step rules on residuals vs a time-of-day reference; false-alarm budget |
-| Classify | XGBoost, 6 classes: burst, growing leak, background leak, unusual consumption, operational change, sensor fault |
-| Locate | Pressure-change signature matched against simulated leaks at every node; top 3 + leak size |
-| Act | Alerts with priority, SMN SMS, work orders with valve-isolation plan, operator feedback for retraining |
+| Reference | Expected pressure at each sensor from inflow, pump and tank level (regression, stabilised by the hydraulic model) |
+| Detect | Residuals matched with the simulated signature of a leak at each of the 782 nodes, over 2 h, 24 h and several weeks; autoencoder for other patterns |
+| Classify | XGBoost, 6 classes: burst, growing leak, background leak, unusual consumption, operational change, sensor fault; physically impossible classes are excluded |
+| Locate | Best-matching signatures: top 3 nodes + leak size |
+| Follow | A known leak that grows updates the same alert; a repair closes it; the next leak is still seen |
+| Act | Alerts with siren, SMN SMS, work orders with valve plan, operator feedback |
 | Explain | Ops agent (ModelArts Studio MaaS LLM + tools) answers in French, Arabic or English |
 
-Measured results: see [docs/metrics.md](docs/metrics.md). Highlights on the held-out test set:
-**bursts > 300 m3/h detected 86 % within 30 min, ~1 false alarm per 17 days per district,
-event class correct 83 % after 4 h, true leak node in the top 3 in 83 % of located leaks.**
-On the real LeakDB benchmark: 1 false alarm in 3,370 monitored days.
+**Measured results** ([docs/metrics-ltown.md](docs/metrics-ltown.md)): in the blind 2019 test, 9 of 19 new leaks found with no false alarm,
+best candidate 26 m from the leak (median). The current version, improved after that test, finds 11 of 19 with one false alarm.
+Leaks below about 8 m3/h and leaks that grow over months are the weak point.
 
 ## Repository
 
 ```
-dataset/     data fetch, WNTR simulator, measurement model
-ai/          placement, features, pipeline, training, evaluation, artifacts/
+dataset/     BattLeDIM download and loading, EPANET scenario simulator
+ai/          monitor (ltown.py), training, evaluation, report, sensor placement, artifacts/ltown/
 agents/      ops agent + skills/ (CodeArts Agent / Huawei Cloud Skills format)
 middleware/  FastAPI API, storage, cache, notifications, IoTDA adapter, replay
 frontend/    dashboard (no build step)
 firmware/    ESP32 station
 infra/       Docker, Terraform (Huawei Cloud), IoTDA product model
 docs/        architecture, Huawei migration, checkpoints, metrics, dev log
-tests/       one file per checkpoint
+tests/       API, agent, system and AI tests
 ```
 
 - Architecture: [docs/architecture.md](docs/architecture.md)
@@ -54,6 +66,5 @@ tests/       one file per checkpoint
 
 ## Data sources
 
-- LeakDB (KIOS Research, University of Cyprus) - Hanoi benchmark scenarios, used for the network and as an independent test set.
-- BattLeDIM 2020 (KIOS Research) - L-Town network and leak list, fetched for future work at city scale.
+- BattLeDIM 2020 (KIOS Research, CC BY 4.0, doi 10.5281/zenodo.4017659) - L-Town network, SCADA data 2018-2019 and leak list.
 - Simulations: WNTR / EPANET (US EPA / Sandia).
