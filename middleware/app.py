@@ -16,7 +16,7 @@ from middleware import iot, notify
 from middleware.cache import cache
 from middleware.service import get_service
 
-app = FastAPI(title="AquaLeak API", version="0.1.0")
+app = FastAPI(title="SABIL API", version="0.1.0")
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 
 
@@ -151,6 +151,11 @@ def series(district: str, last: int = 96):
 @app.get("/api/kpis")
 def kpis():
     return {**get_service().kpis(), "notifications": notify.SENT[-5:]}
+
+
+@app.get("/api/health/network")
+def network_health():
+    return get_service().health()
 
 
 @app.get("/api/notifications")

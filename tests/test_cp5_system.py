@@ -47,7 +47,7 @@ def test_end_to_end_iotda_path_and_dashboard():
     # iotda frames go to the default district; an operational change must be recognised
     assert alerts and alerts[-1]["cls"] == "operational_change" and alerts[-1]["priority"] == "ignore"
     html = client.get("/").text
-    assert "AquaLeak" in html and client.get("/static/app.js").status_code == 200
+    assert "SABIL" in html and client.get("/static/img/sabil-logo.png").status_code == 200 and client.get("/static/app.js").status_code == 200
 
 
 def test_repo_layout_and_docs():

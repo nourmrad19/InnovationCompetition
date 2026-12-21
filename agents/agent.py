@@ -19,7 +19,7 @@ import httpx
 from agents import tools
 from middleware.settings import settings
 
-SYSTEM = """You are the AquaLeak operations assistant for a Tunisian drinking-water utility.
+SYSTEM = """You are SABIL, the operations assistant for a Tunisian drinking-water utility.
 You help the on-call operator understand alerts and act fast. Rules:
 - Always ground answers in tool results; never invent readings, alerts or locations.
 - Answer in the operator's language (French, Arabic or English), short and practical.
@@ -75,7 +75,7 @@ class OpsAgent:
     # ------------------------------------------------------------------ offline router
     def _offline(self, message: str) -> dict:
         m = message.lower()
-        lang = "fr" if re.search(r"\b(pourquoi|fuite|alerte|vanne|équipe|ordre|état|rapport|quelle?)\b", m) else \
+        lang = "fr" if re.search(r"\b(pourquoi|fuites?|alertes?|vannes?|équipes?|ordre|état|rapport|quel(le)?s?|fermer|isoler|conduites?|dernière|stations? de)\b", m) else \
             "ar" if re.search(r"[\u0600-\u06FF]", m) else "en"
         num = re.search(r"#?\b(\d+)\b", m)
         trace: list[dict] = []
@@ -95,7 +95,8 @@ class OpsAgent:
                 ex = use("explain_alert", alert_id=aid) if aid else {}
                 node = (ex.get("likely_locations") or [{}])[0].get("node")
             if not node:
-                return self._out("No location to isolate yet.", trace)
+                return self._out({"en": "No location to isolate yet.", "fr": "Aucune zone de fuite à isoler pour l'instant.",
+                                  "ar": "لا يوجد موقع لعزله بعد."}[lang], trace)
             p = use("isolation_plan", node=node)
             txt = {"en": f"To isolate node {node}, close pipes {', '.join(p['close_pipes'])}. "
                          f"Nodes without water: {', '.join(p['nodes_without_water'])} (~{p['demand_cut_m3h']} m3/h of demand).",
@@ -116,7 +117,7 @@ class OpsAgent:
         if re.search(r"why|explain|pourquoi|expli|détail|لماذا", m) or (num and "alert" in m):
             aid = int(num.group(1)) if num else latest_alert_id()
             if not aid:
-                return self._out("There is no alert yet.", trace)
+                return self._out({"en": "There is no alert yet.", "fr": "Aucune alerte pour l'instant.", "ar": "لا توجد تنبيهات بعد."}[lang], trace)
             e = use("explain_alert", alert_id=aid)
             if "error" in e:
                 return self._out(e["error"], trace)
@@ -137,7 +138,14 @@ class OpsAgent:
 
         if re.search(r"station|battery|batterie|signal", m):
             st = use("station_health")
-            return self._out("; ".join(f"node {s['node']}: {s.get('pressure_m')} m" for s in st), trace)
+            bad = [s for s in st if s.get("state") not in ("ok", None)]
+            if lang == "fr":
+                head = f"{len(st) - len(bad)} station(s) sur {len(st)} sans problème."
+                tail = " ".join(f"AQ-{s['node']} : {', '.join(s.get('issues', []))}." for s in bad)
+            else:
+                head = f"{len(st) - len(bad)} of {len(st)} stations OK."
+                tail = " ".join(f"AQ-{s['node']}: {', '.join(s.get('issues', []))}." for s in bad)
+            return self._out((head + " " + tail).strip(), trace)
 
         s = use("network_status")
         k = s["kpis"]

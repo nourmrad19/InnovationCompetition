@@ -25,7 +25,7 @@ def format_alert(alert: dict) -> tuple[str, str]:
     """French text: the SMS goes to Tunisian field teams."""
     d = alert.get("details", {})
     cands = ", ".join(c["node"] for c in d.get("candidates", [])[:3]) or "n/d"
-    subject = (f"[AquaLeak] {PRIO_FR.get(alert['priority'], alert['priority'].upper())} - "
+    subject = (f"[SABIL] {PRIO_FR.get(alert['priority'], alert['priority'].upper())} - "
                f"{CLS_FR.get(alert['cls'], alert['cls'])} secteur {alert['district']}")
     body = (f"{subject}\nConfiance {alert['confidence']:.0%}. Variation de debit {d.get('flow_change_pct', 0)} %, "
             f"de pression {d.get('pressure_change_m', 0)} m.\nTroncons les plus probables : noeuds {cands}.\n"
