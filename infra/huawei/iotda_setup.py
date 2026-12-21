@@ -29,8 +29,10 @@ def main() -> None:
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args()
 
-    meta = json.loads((ROOT / "ai/artifacts/pipeline.json").read_text())
-    devices = [f"AQ-{n}" for n in meta["sensors"]] + ["AQ-INLET"]
+    from ai.ltown import ARTIFACTS
+    from middleware.iot import METERS
+    meta = json.loads((ARTIFACTS / "pipeline.json").read_text())
+    devices = [f"AQ-{n}" for n in [*meta["sensors"], *METERS]]
     model = json.loads((Path(__file__).parent / "iotda_product_model.json").read_text())
     forward_url = args.api_url.rstrip("/") + "/iot/iotda"
     print(f"Product: {model['name']} | devices: {', '.join(devices)} | forwarding to {forward_url}")

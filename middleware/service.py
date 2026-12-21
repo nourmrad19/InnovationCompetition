@@ -6,34 +6,49 @@ from datetime import datetime, timedelta
 
 import networkx as nx
 import numpy as np
+import wntr
 from sqlalchemy import select
 
-from ai.pipeline import DistrictMonitor, LeakPipeline
-from dataset import simulate
-from dataset.config import PRIORITY, STEPS_PER_DAY, TIMESTEP_S
+from ai.ltown import LTownMonitor, LTownPipeline
+from dataset.config import LEAK_CLASSES, LTOWN_INP, PRIORITY, STEPS_PER_DAY, TIMESTEP_S
 from middleware import events, notify
 from middleware.cache import cache
-from middleware.db import Alert, Reading, WorkOrder, as_dict, init_db, session, utcnow
+from middleware.db import Alert, MonitorState, Reading, WorkOrder, as_dict, init_db, session, utcnow
+from middleware.iot import slot_of
 from middleware.settings import settings
 
 RANK = {"ignore": 0, "info": 1, "maintenance": 2, "medium": 3, "high": 4, "critical": 5}
-BASELINE_AWARENESS_H = 72
+BASELINE_AWARENESS_H = 72    # report: without monitoring a leak is typically found after days
 WO_STATUSES = ("assigned", "on_site", "done")
 LEAKS = ("burst", "growing_leak", "background_leak")
 STALE_S = 2 * 3600          # no reading for 2 h (4 slots) -> station flagged
 LOW_BATTERY_V = 3.5
-WEAK_RSSI_DBM = -115   # report: without monitoring a leak is typically found after days
+WEAK_RSSI_DBM = -115
+NOTE = "réseau de référence L-Town (BattLeDIM), placé sur Sousse pour la démo"
+STATE_KEY = "ltown:{}"       # database key of the saved monitor of a district
+DOWNGRADE_FRAMES = 8         # 4 h of a lower priority before an alert is lowered
+MAX_GAP = timedelta(days=7)  # after a longer silence the monitor learns the network again
+NEW_RUN = timedelta(days=1)  # older than this = a new replay; less = a late frame, ignored
+
+
+def _plain(v):
+    """numpy values -> plain Python, so they fit in a JSON column."""
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    return v.item() if isinstance(v, np.generic) else v
 
 
 class AquaLeakService:
-    def __init__(self, pipe: LeakPipeline | None = None):
+    def __init__(self, pipe: LTownPipeline | None = None):
         init_db()
-        self.pipe = pipe or LeakPipeline.load()
+        self.pipe = pipe or LTownPipeline.load()
         self.lock = threading.Lock()
-        self.monitors: dict[str, DistrictMonitor] = {}
+        self.monitors: dict[str, LTownMonitor] = {}
         self.t0: dict[str, datetime] = {}
         self.open_alert: dict[str, int] = {}
-        self._wn = simulate.load_network()
+        self._wn = wntr.network.WaterNetworkModel(str(LTOWN_INP))
         self._geo = self._make_geo()
 
     # ---------------- network & geography ----------------
@@ -49,96 +64,210 @@ class AquaLeakService:
         nodes = [{"id": n, "lat": self._geo[n][0], "lon": self._geo[n][1],
                   "type": self._wn.get_node(n).node_type, "station": n in self.pipe.sensors}
                  for n in self._wn.node_name_list]
-        pipes = [{"id": pid, "from": p.start_node_name, "to": p.end_node_name,
-                  "diameter_mm": round(p.diameter * 1000), "length_m": round(p.length)}
-                 for pid, p in self._wn.pipes()]
+        pipes = [{"id": pid, "from": p.start_node_name, "to": p.end_node_name, "type": p.link_type,
+                  "diameter_mm": round(getattr(p, "diameter", 0) * 1000), "length_m": round(getattr(p, "length", 0) or 0)}
+                 for pid, p in self._wn.links()]
         return {"district": settings.district, "nodes": nodes, "pipes": pipes,
-                "stations": self.pipe.sensors, "note": "réseau de référence LeakDB (Hanoï), placé sur Sousse pour la démo"}
+                "stations": self.pipe.sensors, "note": NOTE}
 
     def isolate(self, node: str) -> dict:
         """Pipes to close around `node` and who loses water (graph analysis)."""
         G = nx.Graph()
-        for pid, p in self._wn.pipes():
+        for pid, p in self._wn.links():
             G.add_edge(p.start_node_name, p.end_node_name, pipe=pid)
+        if node not in G:
+            raise KeyError(node)
         close = [G.edges[node, nb]["pipe"] for nb in G.neighbors(node)]
         H = G.copy()
         H.remove_node(node)
-        src = self._wn.reservoir_name_list[0]
-        reach = nx.node_connected_component(H, src) if src in H else set()
+        reach = set().union(*(nx.node_connected_component(H, r) for r in self._wn.reservoir_name_list if r in H))
         cut = [n for n in self._wn.junction_name_list if n != node and n not in reach]
-        dem = lambda n: self._wn.get_node(n).demand_timeseries_list[0].base_value * 3600
+        dem = lambda n: sum(d.base_value for d in self._wn.get_node(n).demand_timeseries_list) * 3600
         return {"node": node, "close_pipes": close, "nodes_without_water": [node, *cut],
                 "demand_cut_m3h": round(sum(dem(n) for n in [node, *cut]), 1)}
 
     # ---------------- ingestion ----------------
-    def ingest_frame(self, district: str, ts: datetime, pressures: dict, flow_m3h: float) -> dict:
+    def _start(self, district: str, ts: datetime) -> None:
+        """Create the monitor of a district, or restore it after a restart."""
+        with session() as s:
+            m = s.get(MonitorState, STATE_KEY.format(district))
+            if m is not None and ts > m.updated_at and ts - m.updated_at < MAX_GAP:
+                self.monitors[district] = LTownMonitor.from_bytes(self.pipe, m.state)
+                self.t0[district] = m.t0
+                if m.open_alert:
+                    self.open_alert[district] = m.open_alert
+                return
+        self._unlink(district)
+        start = (ts.hour * 3600 + ts.minute * 60) // TIMESTEP_S
+        self.monitors[district] = LTownMonitor(self.pipe, start_step=int(start))
+        self.t0[district] = ts
+        self.open_alert.pop(district, None)
+
+    def _unlink(self, district: str) -> None:
+        """A new monitor numbers its leaks from 1 again: alerts of the previous run must not be mixed up with them."""
+        with session() as s:
+            for a in s.scalars(select(Alert).where(Alert.district == district, Alert.closed_at.is_(None))):
+                a.details = {**a.details, "leak_id": None}
+            s.commit()
+
+    def _new_run(self, district: str, ts: datetime) -> str | None:
+        """Time standing still or going back. Returns why the frame is refused, or None when it can be used.
+        A new replay (or a station clock reset) gets a fresh monitor, so the next leak opens a NEW alert
+        (banner + siren) instead of updating the old one."""
+        if district not in self.monitors:
+            return None
+        prev = self._step_time(district, self.monitors[district].t)
+        if ts > prev:
+            return None
+        if ts == prev:
+            return "duplicate frame"
+        if prev - ts < NEW_RUN:
+            return "late frame"
+        self.monitors.pop(district, None)
+        self.open_alert.pop(district, None)
+        return None
+
+    def ingest_frame(self, district: str, ts: datetime, pressures: dict, flow_m3h: float | None,
+                     pump_m3h: float | None = None, tank_m: float | None = None) -> dict:
         with self.lock:
-            prev = cache.get(f"latest:{district}", {}).get("ts")
-            prev = datetime.fromisoformat(str(prev).replace(" ", "T")) if prev else None
-            if district in self.monitors and prev and ts == prev:
-                return {"accepted": False, "reason": "duplicate frame"}
-            if district in self.monitors and prev and ts < prev:
-                # time went backwards: a new replay or a station clock reset -> start a fresh monitor,
-                # so the next leak opens a NEW alert (banner + siren) instead of updating the old one
-                self.monitors.pop(district, None)
-                self.open_alert.pop(district, None)
+            ts = slot_of(ts)
+            refused = self._new_run(district, ts)
+            if refused:
+                return {"accepted": False, "reason": refused}
             if district not in self.monitors:
-                start = (ts.hour * 3600 + ts.minute * 60) // TIMESTEP_S
-                self.monitors[district] = DistrictMonitor(self.pipe, start_step=int(start))
-                self.t0[district] = ts
-            mon = self.monitors[district]
-            last = cache.get(f"latest:{district}", {}).get("pressures", {})
-            row = [float(pressures.get(n, last.get(n, np.nan))) for n in self.pipe.sensors]
-            if any(np.isnan(row)):
-                return {"accepted": False, "reason": "missing station values", "missing":
-                        [n for n, v in zip(self.pipe.sensors, row) if np.isnan(v)]}
-            ev = mon.push(row, flow_m3h)
+                self._start(district, ts)
+            return self._ingest(district, ts, pressures, flow_m3h, pump_m3h, tank_m)
+
+    def _ingest(self, district, ts, pressures, flow, pump, tank) -> dict:
+        mon = self.monitors[district]
+        step = round((ts - self.t0[district]).total_seconds() / TIMESTEP_S)
+        if (step - mon.t) * timedelta(seconds=TIMESTEP_S) > MAX_GAP:      # too long without data: learn again
+            self.monitors.pop(district)
             with session() as s:
-                s.add(Reading(district=district, ts=ts, pressures=dict(zip(self.pipe.sensors, row)),
-                              flow_m3h=flow_m3h, score=mon.last_score))
-                s.commit()
-            cache.set(f"latest:{district}", {"ts": ts, "pressures": dict(zip(self.pipe.sensors, row)),
-                                             "flow_m3h": flow_m3h, "score": mon.last_score})
-            alert = self._handle_event(district, ev) if ev else None
-            return {"accepted": True, "score": round(mon.last_score, 3), "alert": alert}
+                old = s.get(MonitorState, STATE_KEY.format(district))
+                if old:
+                    s.delete(old)
+                    s.commit()
+            self._start(district, ts)
+            mon, step = self.monitors[district], 0
+        nan = float("nan")
+        num = lambda v: nan if v is None else float(v)
+        while mon.t + 1 < step:                                            # keep the clock right over a gap
+            ev = mon.push([nan] * mon.K, nan, nan, nan)
+            if ev:
+                self._handle_event(district, ev)
+        row = [num(pressures.get(n)) for n in self.pipe.sensors]
+        ev = mon.push(row, num(flow), num(pump), num(tank))
+        clean = {n: v for n, v in zip(self.pipe.sensors, row) if v == v}
+        if flow is not None:
+            self._store(district, ts, clean, float(flow), mon.last_score, {"pump_m3h": pump, "tank_m": tank})
+        alert = self._handle_event(district, ev) if ev else None
+        with session() as s:
+            s.merge(MonitorState(key=STATE_KEY.format(district), t0=self.t0[district], updated_at=ts,
+                                 open_alert=self.open_alert.get(district), state=mon.to_bytes()))
+            s.commit()
+        missing = [n for n in self.pipe.sensors if n not in clean]
+        missing += [k for k, v in (("inlet", flow), ("pump", pump), ("tank", tank)) if v is None]
+        return {"accepted": True, "score": round(mon.last_score, 3), "alert": alert, "learning": not mon.ready,
+                "missing": missing}
+
+    def _store(self, district, ts, pressures, flow, score, aux=None) -> None:
+        with session() as s:
+            s.add(Reading(district=district, ts=ts, pressures=pressures, flow_m3h=flow, score=score, aux=aux))
+            s.commit()
+        cache.set(f"latest:{district}", {"ts": ts, "pressures": pressures, "flow_m3h": flow, "score": score, **(aux or {})})
 
     def _step_time(self, district: str, step: int) -> datetime:
         return self.t0[district] + timedelta(seconds=step * TIMESTEP_S)
 
     def _handle_event(self, district: str, ev: dict) -> dict | None:
-        now = utcnow()
+        """Turn the monitor's event into an alert. `kind` (L-Town only) links it to a leak that already runs:
+        growth updates that leak's alert, repair closes it."""
+        now, kind = utcnow(), ev.get("kind", "new")
+        over = "closed_step" in ev or "settled_step" in ev
         with session() as s:
             aid = self.open_alert.get(district)
             a = s.get(Alert, aid) if aid else None
-            if a is None and "cls" not in ev:
+            if kind != "new" and "cls" in ev:
+                out = self._known_leak(s, district, ev, a)
+                if out is not None or kind != "growth":
+                    if out is None and a is not None and over:             # that leak was already closed by an operator
+                        a.status, a.closed_at = "closed", self._step_time(district, ev["step"])
+                        self.open_alert.pop(district, None)
+                        s.commit()
+                    return out
+                # it grows although an operator closed its alert: report it again
+            if a is None and ("cls" not in ev or ("closed_step" in ev)):
                 return None
-            details = {k: ev.get(k) for k in ("proba", "candidates", "flow_change_pct", "pressure_change_m",
-                                              "window_steps", "score", "faulty_sensor")}
+            details = {k: _plain(ev[k]) for k in ("proba", "candidates", "flow_change_pct", "pressure_change_m", "window_steps",
+                                                  "score", "faulty_sensor", "leak_id", "slow_drift") if k in ev}
+            notify_it, why = False, "escalated"
             if a is None:
                 a = Alert(district=district, opened_at=self._step_time(district, ev["start_step"]), updated_at=now,
                           cls=ev["cls"], priority=PRIORITY[ev["cls"]], confidence=ev["confidence"], details=details)
                 s.add(a)
                 s.commit()
                 self.open_alert[district] = a.id
-                if PRIORITY[ev["cls"]] != "ignore":
-                    notify.send(as_dict(a))
-                    self._push(as_dict(a), "new")
+                notify_it, why = PRIORITY[ev["cls"]] != "ignore", "new"
             else:
-                escalated = RANK[PRIORITY.get(ev.get("cls"), a.priority)] > RANK[a.priority]
+                notify_it = RANK[PRIORITY.get(ev.get("cls"), a.priority)] > RANK[a.priority]
+                if "cls" in ev:
+                    # A single reading must not switch a critical alert off and on again (and send the SMS twice):
+                    # a higher priority counts at once, a lower one only after 4 h.
+                    lower = RANK[PRIORITY[ev["cls"]]] < RANK[a.priority]
+                    wait = a.details.get("downgrade_wait", 0) + 1 if lower else 0
+                    a.details = {**a.details, "downgrade_wait": wait}
+                    top = max(a.details.get("notified_rank", 0), RANK[a.priority])
+                    notify_it = RANK[PRIORITY[ev["cls"]]] > top
+                    a.details = {**a.details, "notified_rank": max(top, RANK[PRIORITY[ev["cls"]]])}
+                    if lower and wait < DOWNGRADE_FRAMES and not over:
+                        a.updated_at = now
+                        s.commit()
+                        return as_dict(a)
                 if "cls" in ev:
                     a.cls, a.priority, a.confidence = ev["cls"], PRIORITY[ev["cls"]], ev["confidence"]
                     a.details = {**a.details, **details}
-                a.updated_at = now
-                if "closed_step" in ev:
-                    a.closed_at = self._step_time(district, ev["closed_step"])
+            a.updated_at = now
+            if over:
+                self.open_alert.pop(district, None)
+                if "settled_step" in ev and ev["cls"] in LEAK_CLASSES | {"sensor_fault"}:
+                    a.details = {**a.details, "ongoing": True}         # still there: the alert stays open
+                else:
+                    a.closed_at = self._step_time(district, ev.get("closed_step", ev.get("settled_step")))
                     if a.status == "open":
                         a.status = "closed"
-                    self.open_alert.pop(district, None)
-                s.commit()
-                if escalated:
-                    notify.send(as_dict(a))
-                    self._push(as_dict(a), "escalated")
+            s.commit()
+            if notify_it:
+                notify.send(as_dict(a))
+                self._push(as_dict(a), why)
             return as_dict(a)
+
+    def _known_leak(self, s, district: str, ev: dict, own: Alert | None) -> dict | None:
+        """Growth / repair of a running leak. `own`: alert this event opened before it was recognised."""
+        q = select(Alert).where(Alert.district == district, Alert.closed_at.is_(None)).order_by(Alert.id.desc())
+        a = next((x for x in s.scalars(q) if x.details.get("ongoing") and x.details.get("leak_id") == ev["leak_id"]
+                  and x.id != (own.id if own else None)), None)
+        if a is None:
+            return None
+        when = self._step_time(district, ev["step"])
+        if own is not None:
+            own.status, own.closed_at = "closed", when
+            own.details = {**own.details, "merged_into": a.id, "leak_id": None}
+            self.open_alert.pop(district, None)
+        grown = False
+        if ev["kind"] == "growth":
+            grown = a.details.get("grown_at_step") != ev["start_step"]
+            a.details = {**a.details, "candidates": _plain(ev["candidates"]), "grown_at_step": ev["start_step"],
+                         "grown_at": self._step_time(district, ev["start_step"]).isoformat()}
+        elif ev["kind"] == "repair" and "settled_step" in ev:
+            a.status, a.closed_at = "resolved", when
+            a.details = {**a.details, "ongoing": False, "repaired_at": self._step_time(district, ev["start_step"]).isoformat()}
+        a.updated_at = utcnow()
+        s.commit()
+        if grown:
+            notify.send(as_dict(a), "aggravation : ")
+            self._push(as_dict(a), "escalated")
+        return as_dict(a)
 
     @staticmethod
     def _push(alert: dict, why: str) -> None:
@@ -173,8 +302,15 @@ class AquaLeakService:
             a.status = verdict
             if verdict in ("false_alarm", "resolved") and not a.closed_at:
                 a.closed_at = utcnow()
+            self._trust(a)
             s.commit()
             return as_dict(a)
+
+    def _trust(self, a: Alert) -> None:
+        """A closed sensor-fault alert: use this sensor again (the monitor ignores faulty sensors)."""
+        sensor, mon = a.details.get("faulty_sensor"), self.monitors.get(a.district)
+        if sensor and mon is not None and a.closed_at:
+            mon.sensor_repaired(sensor)
 
     def create_work_order(self, alert_id: int, team: str = "Team A", instructions: str = "") -> dict:
         with session() as s:
@@ -222,6 +358,7 @@ class AquaLeakService:
                 if a and a.status in ("open", "confirmed", "closed"):
                     a.status = "resolved"
                     a.closed_at = a.closed_at or utcnow()
+                    self._trust(a)
             s.commit()
             return as_dict(w)
 
@@ -277,29 +414,25 @@ class AquaLeakService:
         p = [r.pressures.get(node) for r in rows]
         vals = np.array([v for v in p if v is not None], dtype=float)
         # normal band per time of day (same half-hour slot), from all stored history
-        band = self._normal_band(node, [r.ts for r in rows])
+        band = self._normal_bands([node], [r.ts for r in rows])[node]
         return {**st, "ts": [r.ts.isoformat() for r in rows], "pressure_m": p,
                 "normal_low": band[0], "normal_high": band[1],
                 "stats": {"min": round(float(vals.min()), 2), "max": round(float(vals.max()), 2),
                           "mean": round(float(vals.mean()), 2)} if len(vals) else None,
                 "alerts": alerts[:20]}
 
-    def _normal_band(self, node: str, ts: list[datetime]) -> tuple[list, list]:
+    def _normal_bands(self, nodes: list[str], ts: list[datetime]) -> dict[str, tuple[list, list]]:
+        """10th-90th percentile of each station at the same half-hour of the day."""
+        slot, wanted = lambda t: t.hour * 2 + t.minute // 30, {t.hour * 2 + t.minute // 30 for t in ts}
+        by: dict[tuple, list[float]] = {}
         with session() as s:
-            hist = [(r.ts, r.pressures.get(node)) for r in s.scalars(select(Reading).order_by(Reading.ts.desc()).limit(2000))]
-        by_slot: dict[int, list[float]] = {}
-        for t, v in hist:
-            if v is not None:
-                by_slot.setdefault(t.hour * 2 + t.minute // 30, []).append(v)
-        lo, hi = [], []
-        for t in ts:
-            v = by_slot.get(t.hour * 2 + t.minute // 30, [])
-            if len(v) >= 3:
-                q = np.percentile(v, [10, 90])
-                lo.append(round(float(q[0]), 2)); hi.append(round(float(q[1]), 2))
-            else:
-                lo.append(None); hi.append(None)
-        return lo, hi
+            for t, p in s.execute(select(Reading.ts, Reading.pressures).order_by(Reading.ts.desc()).limit(2000)):
+                if slot(t) in wanted:
+                    for n in nodes:
+                        if p.get(n) is not None:
+                            by.setdefault((n, slot(t)), []).append(p[n])
+        q = {k: [round(float(x), 2) for x in np.percentile(v, [10, 90])] for k, v in by.items() if len(v) >= 3}
+        return {n: tuple([q.get((n, slot(t)), (None, None))[i] for t in ts] for i in (0, 1)) for n in nodes}
 
     def health(self, open_alerts: list | None = None) -> dict:
         """Network health 0-100 shown as the SABIL drop: open alerts, stations, live anomaly score."""
@@ -313,7 +446,7 @@ class AquaLeakService:
                 reasons.append(f"alerte n°{a.id} ({PRIO_FR.get(a.priority, a.priority)})")
         bad = [x["station"] for x in self.station_status() if x["state"] not in ("ok", "no_data")]
         if bad:
-            score -= 5 * len(bad)
+            score -= round(30 * len(bad) / len(self.pipe.sensors))       # the share of stations counts
             reasons.append(f"{len(bad)} station(s) à vérifier")
         latest = cache.get(f"latest:{settings.district}", {})
         thr = self.monitors[settings.district].threshold if settings.district in self.monitors else self.pipe.threshold
@@ -328,9 +461,9 @@ class AquaLeakService:
     def _graph(self) -> nx.Graph:
         if not hasattr(self, "_G"):
             G = nx.Graph()
-            for pid, p in self._wn.pipes():
-                G.add_edge(p.start_node_name, p.end_node_name, pipe=pid, length=float(p.length),
-                           diameter_mm=round(p.diameter * 1000))
+            for pid, p in self._wn.links():                  # valves and pumps connect parts of L-Town
+                G.add_edge(p.start_node_name, p.end_node_name, pipe=pid, length=float(getattr(p, "length", 0) or 0),
+                           diameter_mm=round((getattr(p, "diameter", 0) or 0) * 1000))
             self._G = G
         return self._G
 
@@ -373,13 +506,15 @@ class AquaLeakService:
         thr = self.monitors[a["district"]].threshold if a["district"] in self.monitors else self.pipe.threshold
 
         status = cache.get("stations", {})
+        bands = self._normal_bands(self.pipe.sensors, [last.ts]) if last else {}
+        far = nx.single_source_dijkstra_path_length(G, lead, weight="length") if lead in G else {}
         stations = []
         for n in self.pipe.sensors:
             st = status.get(f"AQ-{n}", {})
             p_now = last.pressures.get(n) if last else None
             p_base = baseline(lambda r: r.pressures.get(n), last.ts) if last else None
-            band = self._normal_band(n, [last.ts]) if last else ([None], [None])
-            dist = nx.shortest_path_length(G, lead, n, weight="length") if lead in G and n in G else None
+            band = bands.get(n, ([None], [None]))
+            dist = far.get(n)
             since = opened - timedelta(minutes=60)
             hist = [h for h in cache.get(f"telemetry:AQ-{n}", [])
                     if datetime.fromisoformat(str(h["ts"]).replace(" ", "T")) >= since]

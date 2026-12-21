@@ -13,6 +13,8 @@ const STATUS = {open:"Ouverte", confirmed:"Confirmée", false_alarm:"Fausse aler
 const ST = {ok:"OK", no_data:"Pas de données", stale:"Silencieuse", low_battery:"Batterie faible",
   weak_signal:"Signal faible", sensor_fault:"Capteur en panne"};
 const TITLES = {sup:"Supervision", valves:"Vannes & isolement", stations:"Stations", wo:"Interventions", cloud:"Huawei Cloud"};
+const KIND = {Pipe:"Conduite", Valve:"Vanne régulatrice", Pump:"Pompe"};
+const big = () => net.nodes.length > 100;          // L-Town: 782 nodes, 33 stations
 const LEAKS = ["burst", "growing_leak", "background_leak"];
 const stClass = (s) => s === "ok" ? "st-ok" : s === "no_data" ? "st-none" : ["low_battery", "weak_signal"].includes(s) ? "st-warn" : "st-bad";
 
@@ -48,15 +50,17 @@ function go(t) {
 
 // ---------------------------------------------------------------- maps
 function baseMap(el) {
-  const map = L.map(el, {zoomControl:true, attributionControl:true});
+  const map = L.map(el, {zoomControl:true, attributionControl:true, renderer:L.canvas({tolerance:5})});
   // OpenStreetMap tiles, washed out in CSS (.tiles-soft) to match the SABIL colours; no API key needed
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     {maxZoom:19, className:"tiles-soft", attribution:"© OpenStreetMap"}).addTo(map);
-  net.pipes.forEach(p => L.polyline([pos[p.from], pos[p.to]], {color:BRAND.deep, weight:1.5 + p.diameter_mm / 200, opacity:.55})
-    .bindTooltip(`Conduite ${p.id} · Ø${p.diameter_mm} mm · ${p.length_m} m`).addTo(map));
+  net.pipes.forEach(p => L.polyline([pos[p.from], pos[p.to]], {color:BRAND.deep, weight:(big() ? 1 : 1.5) + p.diameter_mm / 200, opacity:.55})
+    .bindTooltip(`${KIND[p.type] || "Conduite"} ${p.id}${p.type === "Pump" ? "" : ` · Ø${p.diameter_mm} mm`}${p.length_m ? ` · ${p.length_m} m` : ""}`).addTo(map));
   net.nodes.forEach(n => {
     if (n.type === "Reservoir") L.marker(pos[n.id], {icon:L.divIcon({className:"res-pin", html:"<span>R</span>", iconSize:[26, 26]})})
       .bindTooltip("Réservoir + compteur d'entrée").addTo(map);
+    if (n.type === "Tank") L.marker(pos[n.id], {icon:L.divIcon({className:"res-pin", html:"<span>C</span>", iconSize:[26, 26]})})
+      .bindTooltip(`Château d'eau ${n.id}`).addTo(map);
   });
   const fit = () => { map.invalidateSize(); map.fitBounds(Object.values(pos), {padding:[30, 30]}); };
   fit(); setTimeout(fit, 300); window.addEventListener("load", fit);
@@ -69,16 +73,16 @@ async function initMaps() {
   $("map-note").textContent = net.note;
   pos = Object.fromEntries(net.nodes.map(n => [n.id, [n.lat, n.lon]]));
   pipesById = Object.fromEntries(net.pipes.map(p => [p.id, p]));
-  nodeIds = net.nodes.filter(n => n.type !== "Reservoir").map(n => n.id);
+  nodeIds = net.nodes.filter(n => n.type === "Junction").map(n => n.id);
   maps.sup = baseMap("map");
   maps.valves = baseMap("vmap");
-  for (const [k, m] of Object.entries(maps)) net.nodes.filter(n => n.type !== "Reservoir" && !n.station).forEach(n =>
-    L.circleMarker(pos[n.id], {radius:3.5, color:BRAND.deep, fillColor:"#fff", fillOpacity:1, weight:1.5})
+  for (const [k, m] of Object.entries(maps)) net.nodes.filter(n => n.type === "Junction" && !n.station).forEach(n =>
+    L.circleMarker(pos[n.id], {radius:big() ? 1.8 : 3.5, color:BRAND.deep, fillColor:"#fff", fillOpacity:1, weight:big() ? 1 : 1.5})
       .bindTooltip(`Nœud ${n.id}`).on("click", () => { if (k === "valves") pickNode(n.id); else showIsolation(n.id); }).addTo(m.nodes));
   net.stations.forEach(s => {
-    stMarkers[s] = L.marker(pos[s], {icon:dropIcon(BRAND.sky), zIndexOffset:500})
+    stMarkers[s] = L.marker(pos[s], {icon:dropIcon(BRAND.sky, "", big() ? 20 : 30), zIndexOffset:500})
       .bindTooltip(`Station AQ-${s}`).on("click", () => openStation(s)).addTo(maps.sup.map);
-    L.marker(pos[s], {icon:dropIcon(BRAND.sky, "", 22), zIndexOffset:500}).bindTooltip(`Station AQ-${s}`)
+    L.marker(pos[s], {icon:dropIcon(BRAND.sky, "", big() ? 16 : 22), zIndexOffset:500}).bindTooltip(`Station AQ-${s}`)
       .on("click", () => pickNode(s)).addTo(maps.valves.map);
   });
   $("v-node").innerHTML = '<option value="">-- choisir --</option>' + nodeIds.map(n => `<option>${esc(n)}</option>`).join("");
@@ -201,6 +205,10 @@ async function loadSystem() {
 }
 
 // ---------------------------------------------------------------- alerts
+// L-Town keeps following a leak after the first alarm: still running, growing, repaired
+const follow = (d) => (d.repaired_at ? ` · réparation vue le ${fmtTs(d.repaired_at)}` : d.ongoing ? " · toujours en cours" : "")
+  + (d.grown_at ? ` · s'aggrave depuis le ${fmtTs(d.grown_at)}` : "") + (d.slow_drift ? " · dérive lente sur plusieurs semaines" : "")
+  + (d.merged_into ? ` · même fuite que l'alerte n°${d.merged_into}` : "");
 async function loadAlerts() {
   const alerts = await get(`/api/alerts?limit=30${alertFilter ? "&status=" + alertFilter : ""}`);
   if (!alertFilter) { lastAlerts = alerts; fillAlertSelect(alerts); checkNewAlerts(alerts); }
@@ -215,7 +223,8 @@ async function loadAlerts() {
         <span class="tag s-${a.status}">${STATUS[a.status] || a.status}</span></div>
       <div class="conf"><i style="width:${(a.confidence * 100).toFixed(0)}%;background:${PRIO_COL[a.priority]}"></i></div>
       <div class="muted small">${PRIO[a.priority] || a.priority} · confiance ${(a.confidence * 100).toFixed(0)} % · ${fmtTs(a.opened_at)}
-      ${cands ? "· zone : nœuds " + esc(cands) : ""}${a.details.faulty_sensor ? " · station AQ-" + esc(a.details.faulty_sensor) : ""}</div>
+      ${cands ? "· zone : nœuds " + esc(cands) : ""}${a.details.faulty_sensor ? " · station AQ-" + esc(a.details.faulty_sensor) : ""}
+      ${lead ? ` · ~${lead.est_size_m3h} m³/h` : ""}${follow(a.details)}</div>
       <div class="actions">
         <button data-v="confirmed">Confirmer</button><button data-v="false_alarm">Fausse alerte</button>
         <button data-v="resolved">Résolue</button>
@@ -255,7 +264,12 @@ async function loadCharts() {
         lineStyle:{color:"#d63031", width:1.5}, itemStyle:{color:"#d63031"},
         markLine:{symbol:"none", data:[{yAxis:s.threshold}], lineStyle:{type:"dashed", color:"#d63031"}, label:{formatter:"seuil"}}}]
   });
-  const names = Object.keys(s.pressures || {});
+  let names = Object.keys(s.pressures || {});
+  if (names.length > 8) {                          // too many lines to read: the 8 stations nearest to the selected alert
+    const c = lastAlerts.find(a => a.id === selected)?.details.candidates?.[0]?.node;
+    if (c) names.sort((a, b) => maps.sup.map.distance(pos[a], pos[c]) - maps.sup.map.distance(pos[b], pos[c]));
+    names = names.slice(0, 8);
+  }
   const pal = [BRAND.deep, BRAND.blue, BRAND.cyan, "#5b8db8", "#00a6a6", "#7f9cc9", "#1b5e9b", "#3ccfd8"];
   chart("chart-p").setOption({
     textStyle:{fontFamily:"Montserrat, system-ui"}, color:pal,
@@ -271,7 +285,7 @@ async function loadStations() {
   $("k-st").textContent = `${st.filter(s => s.state === "ok").length} / ${st.length}`;
   st.forEach(s => {
     const m = stMarkers[s.node]; if (!m) return;
-    m.setIcon(dropIcon(STATE_COL[stClass(s.state)]));
+    m.setIcon(dropIcon(STATE_COL[stClass(s.state)], "", big() ? 20 : 30));
     m.setTooltipContent(`Station AQ-${s.node} · ${ST[s.state]}${s.pressure_m != null ? " · " + num(s.pressure_m) + " m" : ""}`);
   });
   $("st-cards").innerHTML = st.map(s => {
@@ -380,7 +394,7 @@ function setSirenBtn() {
 $("siren-test").onclick = () => {
   if (!sirenOn) $("siren-btn").click();
   showAlarm({siren:"burst", why:"test", alert:{id:0, cls:"burst", priority:"critical", confidence:.9,
-    opened_at:new Date().toISOString().slice(0, 19), details:{candidates:[{node:"21", est_size_m3h:450}]}}});
+    opened_at:new Date().toISOString().slice(0, 19), details:{candidates:[{node:net?.stations[0] ?? "21", est_size_m3h:net && big() ? 25 : 450}]}}});
   $("alarm-title").textContent = "TEST DE LA SIRÈNE";
 };
 $("siren-btn").onclick = () => {

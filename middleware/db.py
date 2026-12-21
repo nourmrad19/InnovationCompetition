@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, create_engine
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, LargeBinary, String, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from middleware.settings import settings
@@ -26,6 +26,7 @@ class Reading(Base):
     pressures: Mapped[dict] = mapped_column(JSON)      # {node: metres}
     flow_m3h: Mapped[float] = mapped_column(Float)
     score: Mapped[float] = mapped_column(Float, default=0.0)
+    aux: Mapped[dict | None] = mapped_column(JSON, nullable=True)    # L-Town: {pump_m3h, tank_m}
 
 
 class Alert(Base):
@@ -52,6 +53,16 @@ class WorkOrder(Base):
     instructions: Mapped[str] = mapped_column(String(2000), default="")
 
 
+class MonitorState(Base):
+    """Memory of the AI monitor (reference, open event, running leaks), so a restart loses nothing."""
+    __tablename__ = "monitor_state"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)   # network:district
+    t0: Mapped[datetime] = mapped_column(DateTime)                   # time of step 0
+    updated_at: Mapped[datetime] = mapped_column(DateTime)
+    open_alert: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    state: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 engine = create_engine(settings.database_url, pool_pre_ping=True,
                        connect_args={"check_same_thread": False} if settings.database_url.startswith("sqlite") else {})
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
@@ -59,6 +70,9 @@ SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    if "aux" not in {c["name"] for c in inspect(engine).get_columns("readings")}:   # database made by an older version
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE readings ADD COLUMN aux JSON"))
 
 
 def session() -> Session:

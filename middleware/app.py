@@ -26,8 +26,10 @@ FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 class Frame(BaseModel):
     district: str = "D1"
     ts: datetime
-    pressures: dict[str, float] = Field(description="metres of water per station node")
-    flow_m3h: float
+    pressures: dict[str, float | None] = Field(description="metres of water per station node")
+    flow_m3h: float | None = None
+    pump_m3h: float | None = Field(None, description="L-Town: flow of the pump that fills the tank")
+    tank_m: float | None = Field(None, description="L-Town: water level of the tank")
 
 
 class Feedback(BaseModel):
@@ -52,7 +54,7 @@ class ChatIn(BaseModel):
 @app.get("/api/health")
 def health():
     svc = get_service()
-    return {"status": "ok", "stations": svc.pipe.sensors, "districts": list(svc.monitors)}
+    return {"status": "ok", "network": "ltown", "stations": svc.pipe.sensors, "districts": list(svc.monitors)}
 
 
 @app.get("/api/network")
@@ -62,8 +64,9 @@ def network():
 
 @app.post("/api/readings")
 def post_frame(f: Frame):
-    iot.touch(f.pressures, f.ts.replace(tzinfo=None), source="api")
-    return get_service().ingest_frame(f.district, f.ts.replace(tzinfo=None), f.pressures, f.flow_m3h)
+    iot.touch([n for n, v in f.pressures.items() if v is not None], f.ts.replace(tzinfo=None), source="api")
+    return get_service().ingest_frame(f.district, f.ts.replace(tzinfo=None), f.pressures, f.flow_m3h,
+                                      f.pump_m3h, f.tank_m)
 
 
 @app.post("/iot/iotda")
@@ -77,7 +80,8 @@ def iotda_push(msg: dict):
     for r in readings:
         frame = iot.add_reading(r, svc.pipe.sensors)
         if frame:
-            results.append(svc.ingest_frame(frame["district"], frame["ts"], frame["pressures"], frame["flow_m3h"]))
+            results.append(svc.ingest_frame(frame["district"], frame["ts"], frame["pressures"], frame["flow_m3h"],
+                                            frame.get("pump_m3h"), frame.get("tank_m")))
     return {"readings": len(results), "frames": results}
 
 
@@ -156,7 +160,10 @@ def feedback(alert_id: int, fb: Feedback):
 
 @app.get("/api/isolate/{node}")
 def isolate(node: str):
-    return get_service().isolate(node)
+    try:
+        return get_service().isolate(node)
+    except KeyError:
+        raise HTTPException(404, "node not found")
 
 
 @app.get("/api/workorders")

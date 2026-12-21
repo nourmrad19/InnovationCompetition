@@ -1,0 +1,170 @@
+{
+  "slow_leaks": {
+    "scenarios": 28,
+    "detection_rate": 0.786,
+    "wrong_place": 1,
+    "false_alarms": 0,
+    "normal_days": 1920,
+    "median_delay_days": 34.5,
+    "by_size_m3h": {
+      "5-10": {
+        "n": 10,
+        "rate": 0.6
+      },
+      "10-20": {
+        "n": 18,
+        "rate": 0.89
+      }
+    }
+  },
+  "false_alarms_per_day": 0.0,
+  "normal_test_days": 2161,
+  "detection": {
+    "burst": {
+      "scenarios": 32,
+      "detection_rate": 0.938,
+      "median_delay_h": 2.0,
+      "by_size_m3h": {
+        "8-15": {
+          "n": 7,
+          "rate": 0.71
+        },
+        "15-25": {
+          "n": 13,
+          "rate": 1.0
+        },
+        "25-36": {
+          "n": 12,
+          "rate": 1.0
+        }
+      }
+    },
+    "growing_leak": {
+      "scenarios": 32,
+      "detection_rate": 0.938,
+      "median_delay_h": 43.5,
+      "by_size_m3h": {
+        "8-15": {
+          "n": 14,
+          "rate": 0.86
+        },
+        "15-25": {
+          "n": 7,
+          "rate": 1.0
+        },
+        "25-36": {
+          "n": 11,
+          "rate": 1.0
+        }
+      }
+    },
+    "background_leak": {
+      "scenarios": 32,
+      "detection_rate": 0.188,
+      "median_delay_h": 20.75,
+      "by_size_m3h": {
+        "3-8": {
+          "n": 30,
+          "rate": 0.17
+        },
+        "8-15": {
+          "n": 2,
+          "rate": 0.5
+        }
+      }
+    },
+    "unusual_consumption": {
+      "scenarios": 32,
+      "detection_rate": 0.312,
+      "median_delay_h": 2.25,
+      "by_size_m3h": null
+    },
+    "operational_change": {
+      "scenarios": 32,
+      "detection_rate": 1.0,
+      "median_delay_h": 0.5,
+      "by_size_m3h": null
+    },
+    "sensor_fault": {
+      "scenarios": 32,
+      "detection_rate": 0.906,
+      "median_delay_h": 3.5,
+      "by_size_m3h": null
+    }
+  },
+  "classification": {
+    "n_events": 137,
+    "accuracy_1h": 0.803,
+    "accuracy_12h": 0.825,
+    "macro_f1_12h": 0.765,
+    "leak_or_not_12h": 0.978,
+    "confusion_12h": {
+      "labels": [
+        "burst",
+        "growing_leak",
+        "background_leak",
+        "unusual_consumption",
+        "operational_change",
+        "sensor_fault"
+      ],
+      "matrix": [
+        [
+          22,
+          8,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          4,
+          23,
+          2,
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          2,
+          2,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          9,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          32,
+          0
+        ],
+        [
+          2,
+          0,
+          0,
+          2,
+          0,
+          25
+        ]
+      ]
+    }
+  },
+  "localization": {
+    "n_leaks": 65,
+    "median_first_m": 82,
+    "median_top3_m": 0,
+    "within_300m_first": 0.892,
+    "within_300m_top3": 0.938
+  },
+  "train_seconds": 242
+}

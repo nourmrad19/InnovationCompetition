@@ -33,8 +33,10 @@ def format_alert(alert: dict) -> tuple[str, str]:
     return subject, body
 
 
-def send(alert: dict) -> None:
+def send(alert: dict, prefix: str = "") -> None:
     subject, body = format_alert(alert)
+    if prefix:
+        subject, body = subject.replace("] ", f"] {prefix}", 1), body.replace("] ", f"] {prefix}", 1)
     SENT.append({"alert_id": alert["id"], "subject": subject, "priority": alert.get("priority"),
                  "channel": "smn" if settings.notify_mode == "smn" else "console",
                  "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")})

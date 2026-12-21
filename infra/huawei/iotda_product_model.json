@@ -18,6 +18,7 @@
         {"property_name": "pressure_sd_bar", "data_type": "decimal", "unit": "bar", "min": "0", "max": "12", "method": "R"},
         {"property_name": "max_drop_bar_s", "data_type": "decimal", "unit": "bar/s", "min": "-20", "max": "20", "method": "R"},
         {"property_name": "flow_m3h", "data_type": "decimal", "unit": "m3/h", "min": "0", "max": "100000", "method": "R"},
+        {"property_name": "level_m", "data_type": "decimal", "unit": "m", "min": "0", "max": "50", "method": "R"},
         {"property_name": "vibration", "data_type": "decimal", "unit": "m/s2", "min": "0", "max": "100", "method": "R"},
         {"property_name": "battery_v", "data_type": "decimal", "unit": "V", "min": "0", "max": "5", "method": "R"},
         {"property_name": "rssi_dbm", "data_type": "int", "unit": "dBm", "min": "-150", "max": "0", "method": "R"},
