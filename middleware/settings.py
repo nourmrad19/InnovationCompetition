@@ -29,6 +29,9 @@ class Settings:
     demo_drive_seconds: float = field(default_factory=lambda: float(_env("DEMO_DRIVE_SECONDS", "30")))
     # Driving routes for the missions (OSRM; the public demo server needs no key - run your own in production)
     routing_url: str = field(default_factory=lambda: _env("ROUTING_URL", "https://router.project-osrm.org"))
+    # Field data edited by the utility (kept out of git: they hold phone numbers). See data/*.example.csv
+    teams_file: str = field(default_factory=lambda: _env("TEAMS_FILE", "data/teams.csv"))
+    residents_file: str = field(default_factory=lambda: _env("RESIDENTS_FILE", "data/residents.csv"))
     # SMS to residents of a leak zone: console (log only) | msgsms (Huawei Cloud Message & SMS)
     resident_sms_mode: str = field(default_factory=lambda: _env("RESIDENT_SMS_MODE", "console"))
     msgsms_url: str = field(default_factory=lambda: _env(

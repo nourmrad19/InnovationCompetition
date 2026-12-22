@@ -13,3 +13,7 @@ infra/huawei/terraform/*.tfstate*
 infra/huawei/terraform/*.tfplan
 infra/huawei/iotda_devices.json
 infra/huawei/terraform/terraform.tfvars
+
+# field data with personal phone numbers (see data/README.md)
+data/teams.csv
+data/residents.csv

@@ -70,20 +70,19 @@ isolation plan, notifications, and the Huawei Cloud chain of that alert.
 
 ## Field teams, Google Maps follow-up and SMS to residents
 
-- **Teams** are stored in RDS (`teams` table). Three are created at first start; edit names, leaders, phones and
-  depots with `POST /api/teams`.
+- **Teams** come from `data/teams.csv` (copied into RDS, `teams` table; see `data/README.md`). The team leader's phone
+  receives the mission link and the Google Maps route by SMS as soon as the team is chosen.
 - **Send a team** from an alert ("Envoyer une équipe"): the dashboard shows the free teams sorted by distance, creates
   the work order and opens the mission window with the Google Maps route (team -> leak).
 - **Technician phone**: the mission window gives a link `/tech/<id>?t=<token>`. On the phone it sends the GPS
   position every 5 s, opens Google Maps navigation, and has "Je suis sur place" / "Mission terminée". The browser only
   gives the GPS on **HTTPS**: put the ECS behind ELB with a certificate (or any HTTPS reverse proxy). Positions are kept
   in DCS for Redis, the timeline in RDS (`mission_events`). The team is set "on site" automatically within 60 m.
-- **SMS to residents**: import the utility's customer file once (`POST /api/residents/import`, CSV
-  `node,phone,lang,name`, lang = ar / en / both). "Prévenir les habitants" finds the nodes that lose water during the
+- **SMS to residents**: the utility's subscribers are in `data/residents.csv` (`node,phone,lang,name`, lang = ar / en /
+  both, node `*` = every zone), copied into RDS. Both files hold phone numbers: they are not committed to git. "Prévenir les habitants" finds the nodes that lose water during the
   isolation, drafts the Arabic and English message (cut time, duration, danger) and sends it through **Huawei Cloud
   Message & SMS** when `RESIDENT_SMS_MODE=msgsms` (needs an approved signature and a template with one variable that
   holds the whole text; fill `MSGSMS_*` in `.env`). Otherwise the messages are only written to the server log.
-  Fictional demo residents are never sent.
 - **Demo without a phone**: `python -m middleware.drive <work order id>` drives the team to the leak.
 
 ## Proof on the dashboard

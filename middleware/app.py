@@ -78,11 +78,6 @@ class TechStatusIn(BaseModel):
     t: str = ""
 
 
-class ResidentsIn(BaseModel):
-    csv: str
-    replace: bool = False
-
-
 class NoticeIn(BaseModel):
     text_ar: str = Field(min_length=1, max_length=1000)
     text_en: str = Field(min_length=1, max_length=1000)
@@ -334,16 +329,6 @@ def mission_operator_status(wo_id: int, u: WorkOrderUpdate):
         return field().set_status(wo_id, u.status, note="par l'opérateur")
     except KeyError:
         raise HTTPException(404, "work order not found")
-
-
-@app.post("/api/residents/import")
-def residents_import(r: ResidentsIn):
-    return field().import_residents(r.csv, r.replace)
-
-
-@app.post("/api/residents/demo")
-def residents_demo():
-    return field().demo_residents()
 
 
 @app.get("/api/alerts/{alert_id}/residents")

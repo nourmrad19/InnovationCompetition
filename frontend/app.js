@@ -617,12 +617,15 @@ let missionId = null, missionTimer = null, missionEvery = 0, live = null, smsAle
 
 function smsLine(sms, team) {
   if (!sms) return '<p class="small muted">-</p>';
-  if (sms.reason === "no_phone") return `<div class="note warn">Aucun numéro de téléphone pour ${esc(team.name)} : le lien n'a pas été envoyé.
-    Ajoutez le numéro dans la fenêtre « Choisir l'équipe ».</div>`;
-  if (sms.sent) return `<div class="note ok">Lien envoyé par SMS au ${esc(sms.to)} à ${fmtTs(sms.at).slice(11)}.</div>`;
-  if (sms.reason === "local") return `<div class="note">Mode local : aucun SMS ne part. En production, le lien est envoyé par SMS au ${esc(sms.to)}.
-    Pour tester ici : <a href="${esc(sms.url)}" target="_blank" rel="noopener">page du technicien</a>.</div>`;
-  return `<div class="note warn">Échec de l'envoi du SMS au ${esc(sms.to)}. Vérifiez la configuration Message &amp; SMS.</div>`;
+  const text = sms.text ? `<div class="sms-bubble">${esc(sms.text)}</div>` : "";
+  if (sms.reason === "no_phone") return `<div class="note warn">Aucun numéro pour ${esc(team.name)} : le SMS n'est pas parti.
+    Ajoutez le numéro du chef d'équipe dans <code>data/teams.csv</code>, puis renvoyez une équipe.
+    Pour tester : <a href="${esc(sms.url)}" target="_blank" rel="noopener">ouvrir la page du technicien</a>.</div>${text}`;
+  if (sms.sent) return `<div class="note ok">SMS envoyé au ${esc(sms.to)} à ${fmtTs(sms.at).slice(11)} (Huawei Message &amp; SMS) :</div>${text}`;
+  if (sms.reason === "local") return `<div class="note">SMS préparé pour le ${esc(sms.to)}. Il partira réellement quand
+    Huawei Message &amp; SMS sera configuré (en local, il est écrit dans le terminal du serveur). Pour tester :
+    <a href="${esc(sms.url)}" target="_blank" rel="noopener">ouvrir la page du technicien</a>.</div>${text}`;
+  return `<div class="note warn">Échec de l'envoi du SMS au ${esc(sms.to)}. Vérifiez la configuration Message &amp; SMS.</div>${text}`;
 }
 
 function closeModals() {
@@ -647,15 +650,11 @@ async function openTeams(a) {
       <div class="row"><b>${esc(t.name)}</b>${t.busy ? `<span class="tag s-open">En mission (OT n°${t.work_order_id} · ${MS[t.mission_status]})</span>`
         : i === 0 ? '<span class="tag s-resolved">Disponible · la plus proche</span>' : '<span class="tag s-resolved">Disponible</span>'}</div>
       <div class="small">${esc(t.leader || "-")} · ${esc(t.vehicle || "")}</div>
-      <label class="tphone">📱 <input data-phone="${t.id}" data-name="${esc(t.name)}" value="${esc(t.phone || "")}" placeholder="N° du chef d'équipe (+216…)"></label>
+      <div class="small ${t.phone ? "" : "warn-txt"}">📱 ${t.phone ? esc(t.phone) : "pas de numéro : le lien de mission ne pourra pas partir par SMS"}</div>
       <div class="small muted">Base : ${esc(t.base_label || "-")}</div>
       <div class="tdist"><b>${km(t.distance_m)}</b><span>≈ ${t.eta_min ?? "-"} min</span></div>
       <button data-team-id="${t.id}" class="${t.busy ? "" : "primary"}" ${t.busy ? "disabled" : ""}>Envoyer cette équipe</button></div>`).join("")}</div>`;
-  $("tm-body").querySelectorAll("input[data-phone]").forEach(i => i.onchange = () =>
-    post("/api/teams", {id:+i.dataset.phone, name:i.dataset.name, phone:i.value.trim()}));
   $("tm-body").querySelectorAll("button[data-team-id]").forEach(b => b.onclick = async () => {
-    const ph = $("tm-body").querySelector(`input[data-phone="${b.dataset.teamId}"]`);
-    if (ph) await post("/api/teams", {id:+b.dataset.teamId, name:ph.dataset.name, phone:ph.value.trim()});
     b.disabled = true; b.textContent = "Envoi…";
     const wo = await post("/api/missions", {alert_id:a.id, team_id:+b.dataset.teamId});
     $("team-modal").classList.add("hidden");
@@ -731,17 +730,14 @@ async function openSms(alertId, woId = null, hours = 4, start = null) {
   $("sm-body").innerHTML = '<p class="muted">Calcul de la zone…</p>';
   const d = await get(`/api/alerts/${alertId}/residents?hours=${hours}${start ? "&start=" + encodeURIComponent(start) : ""}`);
   $("sm-kicker").textContent = `Alerte n°${alertId} · ${CLS[d.alert.cls] || d.alert.cls}`;
-  const none = !d.registered_total;
   $("sm-body").innerHTML = `
     <div class="zks">
       <div class="zk"><b>${d.nodes.length}</b><span>nœud(s) dans la zone coupée</span></div>
       <div class="zk red"><b>${d.residents}</b><span>habitant(s) à prévenir</span></div>
       <div class="zk"><b>${d.by_lang.ar} / ${d.by_lang.en} / ${d.by_lang.both}</b><span>arabe / anglais / les deux</span></div>
       <div class="zk"><b>${num(d.isolation?.demand_cut_m3h ?? 0, 1)}</b><span>m³/h coupés pendant les travaux</span></div></div>
-    ${none ? `<div class="note warn">Aucun abonné enregistré. Importez le fichier clients du distributeur (CSV : <code>noeud,telephone,langue,nom</code>,
-      langue = ar, en ou both), ou créez des abonnés fictifs pour la démonstration.
-      <div class="actions"><button data-sm="import" class="primary">Importer un fichier CSV</button><button data-sm="demo">Créer des abonnés de démonstration</button></div></div>` : ""}
-    ${d.demo_residents ? `<div class="note">${d.demo_residents} abonné(s) de démonstration dans la zone : ils sont comptés mais ne reçoivent jamais de vrai SMS.</div>` : ""}
+    ${d.residents ? "" : `<div class="note warn">Aucun habitant enregistré pour cette zone (nœuds ${d.nodes.map(esc).join(", ")}).
+      Ajoutez les numéros dans <code>${esc(d.file)}</code> côté serveur (une ligne <code>nœud,téléphone,langue,nom</code>).</div>`}
     <div class="sm-params"><label class="fld">Début de la coupure<input id="sm-start" value="${esc(d.start)}"></label>
       <label class="fld">Durée (heures)<input id="sm-hours" type="number" min="0.5" step="0.5" value="${d.hours}"></label>
       <button data-sm="regen">Mettre à jour le texte</button></div>
@@ -755,26 +751,17 @@ async function openSms(alertId, woId = null, hours = 4, start = null) {
   $("sm-body").querySelectorAll("button[data-sm]").forEach(b => b.onclick = async () => {
     const v = b.dataset.sm;
     if (v === "regen") return openSms(alertId, woId, +$("sm-hours").value || 4, $("sm-start").value);
-    if (v === "demo") { await post("/api/residents/demo", {}); return openSms(alertId, woId); }
-    if (v === "import") return $("res-file").click();
     if (v === "send") {
       if (!confirm(`Envoyer ce SMS à ${d.residents} habitant(s) de la zone ?`)) return;
       b.disabled = true; b.textContent = "Envoi…";
       const r = await post(`/api/alerts/${alertId}/residents/notify`, {text_ar:$("sm-ar").value, text_en:$("sm-en").value, work_order_id:woId});
-      $("sm-res").textContent = `${r.sent} SMS envoyé(s)` + (r.demo_skipped ? `, ${r.demo_skipped} abonné(s) de démo non envoyés` : "")
-        + ` · ${r.channel === "msgsms" ? "Huawei Message & SMS" : "mode local : messages écrits dans le journal du serveur"}`;
+      $("sm-res").textContent = r.channel === "msgsms" ? `${r.sent} SMS envoyé(s) sur ${r.recipients} par Huawei Message & SMS`
+        : `${r.recipients} SMS préparé(s) · mode local : écrits dans le terminal du serveur (Huawei Message & SMS non configuré)`;
       b.textContent = "Envoyé ✓";
       if (missionId) loadMission();
     }
   });
 }
-$("res-file").onchange = async (e) => {
-  const f = e.target.files[0]; if (!f) return;
-  const r = await post("/api/residents/import", {csv:await f.text()});
-  alert(`${r.imported} abonné(s) importé(s), ${r.rejected} ligne(s) refusée(s).`);
-  e.target.value = "";
-  if (smsAlert) openSms(smsAlert.alertId, smsAlert.woId);
-};
 
 // ---------------------------------------------------------------- refresh loop
 async function refresh() {

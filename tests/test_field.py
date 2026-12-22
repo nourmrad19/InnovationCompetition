@@ -66,31 +66,40 @@ def test_mission_from_dispatch_to_done(client, alert_id):
     assert client.get("/tech/1").status_code == 200
 
 
-def test_sms_to_residents_of_the_zone(client, alert_id):
-    assert client.post("/api/residents/demo").json()["created"] > 0
-    imp = client.post("/api/residents/import", json={"csv": "node,phone,lang,name\nn500,+21655111222,both,Test\n"
-                                                             "n500,+21655111333,ar,\nbadnode,+216,ar,\n"}).json()
-    assert imp == {"imported": 2, "rejected": 1}
+def test_sms_to_residents_of_the_zone(client, alert_id, tmp_path):
+    from middleware.settings import settings
+    f = tmp_path / "residents.csv"
+    f.write_text("node,phone,lang,name\n# comment line\nn500,+21655111222,both,Test\nn500,+216 55 111 333,ar,\n"
+                 "*,+21655000000,en,Astreinte\nbadnode,+216,ar,\n", encoding="utf-8")
+    object.__setattr__(settings, "residents_file", str(f))
     d = client.get(f"/api/alerts/{alert_id}/residents?hours=3&start=14:00").json()
     iso = get_service().isolate("n500")
-    assert set(iso["nodes_without_water"]) <= set(d["nodes"]) and d["residents"] >= 2
+    assert set(iso["nodes_without_water"]) <= set(d["nodes"]) and d["residents"] == 3      # 2 in the zone + "*"
+    assert d["by_lang"] == {"ar": 1, "en": 1, "both": 1}
     assert "14:00" in d["text_en"] and "سبيل" in d["text_ar"] and "Danger" in d["text_en"]
     n = client.post(f"/api/alerts/{alert_id}/residents/notify",
                     json={"text_ar": d["text_ar"], "text_en": d["text_en"]}).json()
-    assert n["recipients"] == d["residents"] and n["sent"] == 2 and n["demo_skipped"] == d["residents"] - 2
-    assert n["channel"] == "console"
+    assert n["recipients"] == 3 and n["sent"] == 3 and n["channel"] == "console"
+    f.write_text("node,phone,lang,name\nn999999,+21655111222,ar,\n", encoding="utf-8")   # edited: picked up at once
+    import os, time
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    assert client.get(f"/api/alerts/{alert_id}/residents").json()["residents"] == 0
+    assert client.post("/api/residents/import", json={"csv": "x"}).status_code in (404, 405)   # no upload from the UI
 
 
-def test_start_button_drives_the_team_to_the_leak_in_demo(client, alert_id):
+def test_start_button_drives_the_team_to_the_leak_in_demo(client, alert_id, tmp_path):
     import time
     from middleware.settings import settings
     object.__setattr__(settings, "demo_drive_seconds", 3.0)
     try:
         team = next(x for x in client.get(f"/api/teams?alert_id={alert_id}").json() if not x["busy"])
-        client.post("/api/teams", json={"id": team["id"], "name": team["name"], "phone": "+21698000000"})
+        tf = tmp_path / "teams.csv"
+        tf.write_text(f"name,leader,phone,vehicle\n{team['name']},Chef,+216 98 000 000,Camion\n", encoding="utf-8")
+        object.__setattr__(settings, "teams_file", str(tf))
+        assert next(t for t in client.get("/api/teams").json() if t["id"] == team["id"])["phone"] == "+21698000000"
         wo = client.post("/api/missions", json={"alert_id": alert_id, "team_id": team["id"]}).json()
         assert wo["sms"]["to"] == "+21698000000" and wo["sms"]["reason"] == "local"
-        assert wo["sms"]["url"].endswith(wo["tech_url"])
+        assert wo["sms"]["url"].endswith(wo["tech_url"]) and "google.com/maps/dir" in wo["sms"]["text"]
         assert client.post(f"/api/missions/{wo['id']}/start", json={"t": "bad"}).status_code == 403
         r = client.post(f"/api/missions/{wo['id']}/start", json={"t": wo["token"]}).json()
         assert r == {"status": "en_route", "mode": "demo", "seconds": 3.0}

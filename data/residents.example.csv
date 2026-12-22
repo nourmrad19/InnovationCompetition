@@ -1,0 +1,6 @@
+node,phone,lang,name
+# One line per subscriber. node = network node that feeds the address (e.g. n215); * = gets the SMS of every zone.
+# lang = ar (Arabic), en (English) or both. Phone numbers in international format.
+*,+21600000000,both,Responsable astreinte
+n215,+21600000001,ar,
+n212,+21600000002,en,

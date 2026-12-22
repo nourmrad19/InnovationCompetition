@@ -21,6 +21,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import networkx as nx
 from sqlalchemy import func, select
@@ -37,6 +38,7 @@ ARRIVE_M = 60            # the team is "on site" within 60 m of the leak
 SPEED_KMH = 30           # urban driving speed for the arrival estimate
 TRAIL = 400              # positions kept per mission
 LEAKS = ("burst", "growing_leak", "background_leak")
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def haversine_m(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -56,6 +58,43 @@ def _row(x) -> dict:
 class Field:
     def __init__(self, svc):
         self.svc = svc
+
+    # ---------------- data files (teams, residents) ----------------
+    @staticmethod
+    def _path(name: str) -> Path:
+        p = Path(name)
+        return p if p.is_absolute() else ROOT / p
+
+    def _changed(self, name: str) -> Path | None:
+        """The file, if it exists and changed since it was last loaded (edits are picked up without a restart)."""
+        p = self._path(name)
+        if not p.exists():
+            return None
+        stamp = f"{p.stat().st_mtime_ns}:{p.stat().st_size}"
+        if cache.get(f"file:{p}") == stamp:
+            return None
+        cache.set(f"file:{p}", stamp)
+        return p
+
+    def sync_files(self) -> None:
+        """data/teams.csv and data/residents.csv -> database (RDS on Huawei Cloud)."""
+        p = self._changed(settings.teams_file)
+        if p:
+            for r in csv.DictReader(io.StringIO(p.read_text(encoding="utf-8-sig")), skipinitialspace=True):
+                r = {k.strip(): (v or "").strip() for k, v in r.items() if k}
+                if not r.get("name") or r["name"].startswith("#"):
+                    continue
+                d = {k: r.get(k) or None for k in ("name", "leader", "phone", "vehicle", "base_label")}
+                d["phone"] = (r.get("phone") or "").replace(" ", "")
+                for k in ("base_lat", "base_lon"):
+                    d[k] = float(r[k]) if r.get(k) else None
+                self.seed_teams()
+                self.upsert_team(d)
+            log.info("teams loaded from %s", p)
+        p = self._changed(settings.residents_file)
+        if p:
+            n = self.import_residents(p.read_text(encoding="utf-8-sig"), replace=True)
+            log.info("residents loaded from %s: %s", p, n)
 
     # ---------------- teams ----------------
     def seed_teams(self) -> None:
@@ -94,6 +133,7 @@ class Field:
 
     def teams(self, alert_id: int | None = None) -> list[dict]:
         self.seed_teams()
+        self.sync_files()
         with session() as s:
             target = None
             if alert_id:
@@ -118,6 +158,7 @@ class Field:
     # ---------------- missions ----------------
     def dispatch(self, alert_id: int, team_id: int, base_url: str = "") -> dict:
         self.seed_teams()
+        self.sync_files()
         with session() as s:
             t = s.get(Team, team_id)
             if not t:
@@ -138,7 +179,11 @@ class Field:
     def sms_technician(self, wo_id: int, phone: str, url: str, cls: str, node: str) -> dict:
         """The mission link goes to the team leader's phone by SMS (no button to press)."""
         kind = {"burst": "casse", "growing_leak": "fuite", "background_leak": "fuite"}.get(cls, "intervention")
-        text = f"SABIL - mission n°{wo_id} : {kind} au noeud {node}. Ouvrez ce lien et appuyez sur Démarrer : {url}"
+        geo = self.svc._geo.get(node)
+        nav = (f" Itinéraire Google Maps : https://www.google.com/maps/dir/?api=1&destination={_f(geo[0])},{_f(geo[1])}"
+               "&travelmode=driving" if geo else "")
+        text = (f"SABIL - mission n°{wo_id} : {kind} au noeud {node}. "
+                f"Ouvrez votre page de mission et appuyez sur Démarrer : {url}.{nav}")
         mode = settings.resident_sms_mode
         if not phone:
             out = {"sent": False, "to": "", "channel": mode, "reason": "no_phone"}
@@ -151,7 +196,7 @@ class Field:
             log.warning("SMS to technician %s (local mode, not sent):\n%s", phone, text)
             out = {"sent": False, "to": phone, "channel": mode, "reason": "local"}
             note = f"mode local : SMS au {phone} écrit dans le journal du serveur"
-        out.update(url=url, at=utcnow().isoformat(timespec="seconds"))
+        out.update(url=url, text=text, at=utcnow().isoformat(timespec="seconds"))
         cache.set(f"mission:sms:{wo_id}", out)
         self._event(wo_id, "link_sms", note=note)
         return out
@@ -379,7 +424,9 @@ class Field:
                 continue
             node, phone = r[0].strip(), (r[1].strip() if len(r) > 1 else "")
             lang = (r[2].strip().lower() if len(r) > 2 and r[2].strip() else "ar")
-            if node not in self.svc._geo or not phone.lstrip("+").replace(" ", "").isdigit() or lang not in ("ar", "en", "both"):
+            if (node != "*" and node not in self.svc._geo) or not phone.lstrip("+").replace(" ", "").isdigit() \
+                    or lang not in ("ar", "en", "both"):
+                log.warning("residents file: line refused: %s", ",".join(r))
                 bad += 1
                 continue
             rows.append(Resident(node=node, phone=phone.replace(" ", ""), lang=lang,
@@ -391,19 +438,6 @@ class Field:
             s.commit()
         return {"imported": len(rows), "rejected": bad}
 
-    def demo_residents(self, per_node: int = 3) -> dict:
-        """Fictional subscribers on every junction, for the demo (never sent by SMS)."""
-        with session() as s:
-            s.query(Resident).filter(Resident.demo == 1).delete()
-            k = 0
-            for n in self.svc._wn.junction_name_list:
-                for j in range(per_node):
-                    k += 1
-                    s.add(Resident(node=n, phone=f"+21600{k:06d}", lang=("ar", "both", "en")[j % 3],
-                                   name=f"Abonné démo {k}", demo=1))
-            s.commit()
-        return {"created": k}
-
     def zone(self, alert_id: int) -> dict:
         """Nodes that lose water during the repair + the leak zone, and the residents living there."""
         with session() as s:
@@ -414,11 +448,14 @@ class Field:
         cands = [c["node"] for c in (ad["details"].get("candidates") or []) if c["node"] in self.svc._geo]
         iso = self.svc.isolate(cands[0]) if cands else None
         nodes = sorted(set((iso["nodes_without_water"] if iso else []) + cands))
+        self.sync_files()
         with session() as s:
-            res = list(s.scalars(select(Resident).where(Resident.node.in_(nodes)))) if nodes else []
+            # node "*" in the residents file = receives the SMS of every zone (e.g. the utility's duty officer)
+            res = list(s.scalars(select(Resident).where(Resident.node.in_([*nodes, "*"])))) if nodes else []
             total = s.scalar(select(func.count(Resident.id)))
         by_lang = {k: sum(r.lang == k for r in res) for k in ("ar", "en", "both")}
         return {"alert": ad, "nodes": nodes, "isolation": iso, "residents": len(res),
+                "file": settings.residents_file,
                 "demo_residents": sum(bool(r.demo) for r in res), "by_lang": by_lang, "registered_total": total or 0,
                 "sample": [{"node": r.node, "phone": r.phone[:-4] + "••••", "lang": r.lang} for r in res[:5]]}
 
@@ -444,7 +481,7 @@ class Field:
     def notify_residents(self, alert_id: int, text_ar: str, text_en: str, work_order_id: int | None = None) -> dict:
         z = self.zone(alert_id)
         with session() as s:
-            res = list(s.scalars(select(Resident).where(Resident.node.in_(z["nodes"])))) if z["nodes"] else []
+            res = list(s.scalars(select(Resident).where(Resident.node.in_([*z["nodes"], "*"])))) if z["nodes"] else []
         real = [r for r in res if not r.demo]
         groups = {"ar": [r.phone for r in real if r.lang == "ar"], "en": [r.phone for r in real if r.lang == "en"],
                   "both": [r.phone for r in real if r.lang == "both"]}
