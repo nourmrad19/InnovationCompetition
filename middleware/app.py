@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 import asyncio
 import json
 
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -213,9 +213,22 @@ def agent_chat(c: ChatIn):
     return OpsAgent().chat(c.message, c.history)
 
 
+@app.middleware("http")
+async def no_stale_dashboard(request, call_next):
+    """Browsers must check for a newer dashboard on every load, so an update shows at once."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 if FRONTEND.exists():
     app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
 
     @app.get("/")
     def index():
-        return FileResponse(FRONTEND / "index.html")
+        # ?v=<last change> on style.css and app.js: a new version is a new address, never an old cached copy
+        v = str(int(max((FRONTEND / f).stat().st_mtime for f in ("style.css", "app.js"))))
+        html = (FRONTEND / "index.html").read_text(encoding="utf-8")
+        html = html.replace('/static/style.css"', f'/static/style.css?v={v}"').replace('/static/app.js"', f'/static/app.js?v={v}"')
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
