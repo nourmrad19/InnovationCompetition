@@ -476,7 +476,24 @@ class Field:
               + ("Danger: flooding and possible road collapse near the works, please keep away. " if burst else
                  "Please keep away from the excavation. ")
               + "Please store water. When water returns, let the tap run for 2 minutes. Sorry for the inconvenience.")
-        return {**z, "text_ar": ar, "text_en": en, "start": when, "hours": hours}
+        return {**z, "text_ar": ar, "text_en": en, "start": when, "hours": hours, "channel": settings.resident_sms_mode}
+
+    def notices(self, limit: int = 30) -> list[dict]:
+        """SMS campaigns already sent to residents, newest first."""
+        with session() as s:
+            out = []
+            for n in s.scalars(select(ResidentNotice).order_by(ResidentNotice.id.desc()).limit(limit)):
+                a = s.get(Alert, n.alert_id)
+                out.append({**_row(n), "alert": {"cls": a.cls, "status": a.status} if a else None})
+            return out
+
+    def residents_summary(self) -> dict:
+        self.sync_files()
+        with session() as s:
+            rows = list(s.scalars(select(Resident)))
+        return {"total": len(rows), "all_zones": sum(r.node == "*" for r in rows),
+                "nodes": len({r.node for r in rows if r.node != "*"}), "file": settings.residents_file,
+                "channel": settings.resident_sms_mode}
 
     def notify_residents(self, alert_id: int, text_ar: str, text_en: str, work_order_id: int | None = None) -> dict:
         z = self.zone(alert_id)

@@ -331,6 +331,16 @@ def mission_operator_status(wo_id: int, u: WorkOrderUpdate):
         raise HTTPException(404, "work order not found")
 
 
+@app.get("/api/residents/notices")
+def residents_notices(limit: int = 30):
+    return field().notices(limit)
+
+
+@app.get("/api/residents/summary")
+def residents_summary():
+    return field().residents_summary()
+
+
 @app.get("/api/alerts/{alert_id}/residents")
 def residents_draft(alert_id: int, hours: float = 4, start: str | None = None):
     try:

@@ -12,7 +12,8 @@ const PRIO = {critical:"Critique", high:"Haute", medium:"Moyenne", info:"Informa
 const STATUS = {open:"Ouverte", confirmed:"Confirmée", false_alarm:"Fausse alerte", resolved:"Résolue", closed:"Clôturée"};
 const ST = {ok:"OK", no_data:"Pas de données", stale:"Silencieuse", low_battery:"Batterie faible",
   weak_signal:"Signal faible", sensor_fault:"Capteur en panne"};
-const TITLES = {sup:"Supervision", valves:"Vannes & isolement", stations:"Stations", wo:"Interventions", cloud:"Huawei Cloud"};
+const TITLES = {sup:"Supervision", valves:"Vannes & isolement", stations:"Stations", wo:"Interventions", teams:"Équipes",
+  residents:"SMS habitants", cloud:"Huawei Cloud"};
 const KIND = {Pipe:"Conduite", Valve:"Vanne régulatrice", Pump:"Pompe"};
 const big = () => net.nodes.length > 100;          // L-Town: 782 nodes, 33 stations
 const LEAKS = ["burst", "growing_leak", "background_leak"];
@@ -724,13 +725,20 @@ function haversine(a, b) {
 const segs = (t) => { const uni = /[^\x00-\x7F]/.test(t); const n = t.length, one = uni ? 70 : 160, part = uni ? 67 : 153;
   return n <= one ? 1 : Math.ceil(n / part); };
 
-async function openSms(alertId, woId = null, hours = 4, start = null) {
+async function openSms(alertId, woId = null) {
   smsAlert = {alertId, woId};
   $("sms-modal").classList.remove("hidden");
-  $("sm-body").innerHTML = '<p class="muted">Calcul de la zone…</p>';
-  const d = await get(`/api/alerts/${alertId}/residents?hours=${hours}${start ? "&start=" + encodeURIComponent(start) : ""}`);
+  const d = await smsComposer($("sm-body"), alertId, woId);
   $("sm-kicker").textContent = `Alerte n°${alertId} · ${CLS[d.alert.cls] || d.alert.cls}`;
-  $("sm-body").innerHTML = `
+}
+
+// the SMS composer, shown in the mission window and in the "SMS habitants · Huawei" tab
+async function smsComposer(box, alertId, woId = null, hours = 4, start = null) {
+  const q = (sel) => box.querySelector(sel);
+  box.innerHTML = '<p class="muted">Calcul de la zone…</p>';
+  const d = await get(`/api/alerts/${alertId}/residents?hours=${hours}${start ? "&start=" + encodeURIComponent(start) : ""}`);
+  const viaHw = d.channel === "msgsms";
+  box.innerHTML = `
     <div class="zks">
       <div class="zk"><b>${d.nodes.length}</b><span>nœud(s) dans la zone coupée</span></div>
       <div class="zk red"><b>${d.residents}</b><span>habitant(s) à prévenir</span></div>
@@ -738,35 +746,122 @@ async function openSms(alertId, woId = null, hours = 4, start = null) {
       <div class="zk"><b>${num(d.isolation?.demand_cut_m3h ?? 0, 1)}</b><span>m³/h coupés pendant les travaux</span></div></div>
     ${d.residents ? "" : `<div class="note warn">Aucun habitant enregistré pour cette zone (nœuds ${d.nodes.map(esc).join(", ")}).
       Ajoutez les numéros dans <code>${esc(d.file)}</code> côté serveur (une ligne <code>nœud,téléphone,langue,nom</code>).</div>`}
-    <div class="sm-params"><label class="fld">Début de la coupure<input id="sm-start" value="${esc(d.start)}"></label>
-      <label class="fld">Durée (heures)<input id="sm-hours" type="number" min="0.5" step="0.5" value="${d.hours}"></label>
+    <div class="sm-params"><label class="fld">Début de la coupure<input class="sm-start" value="${esc(d.start)}"></label>
+      <label class="fld">Durée (heures)<input class="sm-hours" type="number" min="0.5" step="0.5" value="${d.hours}"></label>
       <button data-sm="regen">Mettre à jour le texte</button></div>
-    <label class="fld">Message en arabe <span id="sm-c-ar" class="muted"></span><textarea id="sm-ar" dir="rtl" rows="5">${esc(d.text_ar)}</textarea></label>
-    <label class="fld">Message en anglais <span id="sm-c-en" class="muted"></span><textarea id="sm-en" rows="5">${esc(d.text_en)}</textarea></label>
-    <div class="zactions"><span class="muted small" id="sm-res"></span>
-      <button data-sm="send" class="primary" ${d.residents ? "" : "disabled"}>Envoyer le SMS à ${d.residents} habitant(s)</button></div>`;
-  const count = () => { $("sm-c-ar").textContent = `· ${$("sm-ar").value.length} caractères, ${segs($("sm-ar").value)} SMS`;
-    $("sm-c-en").textContent = `· ${$("sm-en").value.length} caractères, ${segs($("sm-en").value)} SMS`; };
-  $("sm-ar").oninput = $("sm-en").oninput = count; count();
-  $("sm-body").querySelectorAll("button[data-sm]").forEach(b => b.onclick = async () => {
+    <label class="fld">Message en arabe <span class="sm-c-ar muted"></span><textarea class="sm-ar" dir="rtl" rows="5">${esc(d.text_ar)}</textarea></label>
+    <label class="fld">Message en anglais <span class="sm-c-en muted"></span><textarea class="sm-en" rows="5">${esc(d.text_en)}</textarea></label>
+    <div class="zactions"><span class="muted small sm-res"></span>
+      <button data-sm="send" class="primary hw-send" ${d.residents ? "" : "disabled"}>
+        <svg class="ic"><use href="#i-sms"/></svg>Envoyer le SMS à ${d.residents} habitant(s) via Huawei Cloud</button></div>
+    ${viaHw ? "" : '<p class="small muted right">Huawei Cloud Message &amp; SMS n\'est pas encore configuré : les SMS sont préparés et écrits dans le terminal du serveur.</p>'}`;
+  const count = () => { q(".sm-c-ar").textContent = `· ${q(".sm-ar").value.length} caractères, ${segs(q(".sm-ar").value)} SMS`;
+    q(".sm-c-en").textContent = `· ${q(".sm-en").value.length} caractères, ${segs(q(".sm-en").value)} SMS`; };
+  q(".sm-ar").oninput = q(".sm-en").oninput = count; count();
+  box.querySelectorAll("button[data-sm]").forEach(b => b.onclick = async () => {
     const v = b.dataset.sm;
-    if (v === "regen") return openSms(alertId, woId, +$("sm-hours").value || 4, $("sm-start").value);
+    if (v === "regen") return smsComposer(box, alertId, woId, +q(".sm-hours").value || 4, q(".sm-start").value);
     if (v === "send") {
       if (!confirm(`Envoyer ce SMS à ${d.residents} habitant(s) de la zone ?`)) return;
       b.disabled = true; b.textContent = "Envoi…";
-      const r = await post(`/api/alerts/${alertId}/residents/notify`, {text_ar:$("sm-ar").value, text_en:$("sm-en").value, work_order_id:woId});
-      $("sm-res").textContent = r.channel === "msgsms" ? `${r.sent} SMS envoyé(s) sur ${r.recipients} par Huawei Message & SMS`
-        : `${r.recipients} SMS préparé(s) · mode local : écrits dans le terminal du serveur (Huawei Message & SMS non configuré)`;
+      const r = await post(`/api/alerts/${alertId}/residents/notify`, {text_ar:q(".sm-ar").value, text_en:q(".sm-en").value, work_order_id:woId});
+      q(".sm-res").textContent = r.channel === "msgsms" ? `${r.sent} SMS envoyé(s) sur ${r.recipients} par Huawei Cloud Message & SMS`
+        : `${r.recipients} SMS préparé(s) · mode local : écrits dans le terminal du serveur`;
       b.textContent = "Envoyé ✓";
       if (missionId) loadMission();
+      if (tab === "residents") loadResidentsTab();
     }
   });
+  return d;
 }
+
+// ---------------------------------------------------------------- tab "Équipes"
+let teamSel = null;
+const openLeaks = () => lastAlerts.filter(a => LEAKS.includes(a.cls) && ["open", "confirmed"].includes(a.status));
+
+async function loadTeamsTab() {
+  if (tab !== "teams") return;
+  const [teams, wos] = await Promise.all([get("/api/teams"), get("/api/workorders")]);
+  if (!teams.length) return;
+  if (!teams.some(t => t.id === teamSel)) teamSel = teams[0].id;
+  $("team-seg").innerHTML = teams.map(t => `<button data-t="${t.id}" class="${t.id === teamSel ? "on" : ""}">
+    <i class="dot ${t.busy ? "busy" : "free"}"></i>${esc(t.name)}</button>`).join("");
+  $("team-seg").querySelectorAll("button").forEach(b => b.onclick = () => { teamSel = +b.dataset.t; loadTeamsTab(); });
+  const t = teams.find(x => x.id === teamSel);
+  const busyAlerts = new Set(wos.filter(w => w.status !== "done").map(w => w.alert_id));
+  const todo = openLeaks().filter(a => !busyAlerts.has(a.id));
+  const cur = t.busy ? wos.find(w => w.id === t.work_order_id) : null;
+  const from = [t.base_lat, t.base_lon];
+  const dist = (a) => { const n = (a.details.candidates || [])[0]?.node; return n && pos[n] ? haversine(from, pos[n]) : null; };
+  const done = wos.filter(w => w.team === t.name && w.status === "done").slice(0, 5);
+  $("team-page").innerHTML = `
+    <div class="tp-grid">
+      <div class="tp-info">
+        <h3>${esc(t.name)}</h3>
+        <span class="tag ${t.busy ? "s-open" : "s-resolved"}">${t.busy ? "En mission" : "Disponible"}</span>
+        <dl><dt>Chef d'équipe</dt><dd>${esc(t.leader || "-")}</dd>
+          <dt>Téléphone</dt><dd>${t.phone ? esc(t.phone) : '<span class="warn-txt">aucun (data/teams.csv)</span>'}</dd>
+          <dt>Véhicule</dt><dd>${esc(t.vehicle || "-")}</dd><dt>Base</dt><dd>${esc(t.base_label || "-")}</dd></dl>
+        ${done.length ? `<h3 class="mt">Dernières missions</h3><ul class="plain small">${done.map(w =>
+          `<li>OT n°${w.id} · ${CLS[w.alert?.cls] || ""} · ${fmtTs(w.created_at)} <a href="#" data-follow="${w.id}">voir</a></li>`).join("")}</ul>` : ""}
+      </div>
+      <div class="tp-missions">
+        ${cur ? `<h3>Mission en cours</h3><div class="mcard cur ${cur.alert?.priority || ""}">
+          <div class="row"><b>${CLS[cur.alert?.cls] || "Intervention"} · OT n°${cur.id}</b><span class="tag">${MS[cur.status]}</span></div>
+          <p class="small muted">${esc(cur.instructions)}</p>
+          <button class="primary" data-follow="${cur.id}">Suivre la mission</button></div>` : ""}
+        <h3>Missions à assigner</h3>
+        ${todo.length ? todo.map(a => { const lead = (a.details.candidates || [])[0]; const dm = dist(a);
+          return `<div class="mcard ${a.priority}">
+          <div class="row"><b>💧 ${CLS[a.cls]} · nœud ${esc(lead?.node || "-")} <span class="muted">#${a.id}</span></b>
+            <span class="tag s-${a.status}">${STATUS[a.status]}</span></div>
+          <div class="small muted">Détectée le ${fmtTs(a.opened_at)} · ~${lead?.est_size_m3h ?? "-"} m³/h</div>
+          <div class="mrow"><div><span>DISTANCE</span><b>${km(dm)}</b></div><div><span>TEMPS ESTIMÉ</span><b>${dm == null ? "-" : "≈ " + Math.max(1, Math.round(dm / 1000 / 30 * 60)) + " min"}</b></div></div>
+          <button class="go" data-go="${a.id}" ${t.busy ? "disabled" : ""}>↑ Envoyer ${esc(t.name)}</button>
+          <button data-fa="${a.id}">Fausse alerte</button></div>`; }).join("")
+          : '<p class="muted small">Aucune fuite en attente d\'une équipe.</p>'}
+        ${t.busy && todo.length ? '<p class="small muted">Cette équipe est déjà en mission : choisissez une équipe disponible.</p>' : ""}
+      </div>
+    </div>`;
+  $("team-page").querySelectorAll("[data-follow]").forEach(b => b.onclick = (e) => { e.preventDefault(); openMission(+b.dataset.follow); });
+  $("team-page").querySelectorAll("button[data-go]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Envoi…";
+    const wo = await post("/api/missions", {alert_id:+b.dataset.go, team_id:t.id});
+    await refresh(); openMission(wo.id);
+  });
+  $("team-page").querySelectorAll("button[data-fa]").forEach(b => b.onclick = async () => {
+    if (!confirm("Marquer cette alerte comme fausse alerte ?")) return;
+    await post(`/api/alerts/${b.dataset.fa}/feedback`, {verdict:"false_alarm"}); refresh();
+  });
+}
+
+// ---------------------------------------------------------------- tab "SMS habitants · Huawei"
+let rsAlert = null;
+async function loadResidentsTab() {
+  if (tab !== "residents") return;
+  const [sum, hist] = await Promise.all([get("/api/residents/summary"), get("/api/residents/notices")]);
+  const hw = sum.channel === "msgsms";
+  $("rs-status").innerHTML = `<span class="tag ${hw ? "hw-on" : ""}">${hw ? "Huawei Cloud Message & SMS : actif" : "Huawei Cloud Message & SMS : non configuré (mode local)"}</span>
+    <span class="small muted">${sum.total} habitant(s) enregistré(s) dans <code>${esc(sum.file)}</code></span>`;
+  const leaks = openLeaks();
+  const opts = leaks.map(a => `<option value="${a.id}">Alerte n°${a.id} · ${CLS[a.cls]} · nœud ${esc((a.details.candidates || [])[0]?.node || "-")} · ${fmtTs(a.opened_at)}</option>`).join("");
+  const sel = $("rs-alert");
+  const keep = sel.value;
+  if (sel.dataset.opts !== opts) { sel.innerHTML = '<option value="">-- choisir la fuite / la zone --</option>' + opts; sel.dataset.opts = opts; sel.value = keep; }
+  if (!leaks.length) $("rs-body").innerHTML = '<p class="muted">Aucune fuite en cours : pas de coupure d\'eau à annoncer.</p>';
+  else if (!sel.value && !rsAlert) $("rs-body").innerHTML = '<p class="muted">Choisissez la fuite : SABIL calcule la zone qui sera privée d\'eau et prépare le message en arabe et en anglais.</p>';
+  $("rs-hist").innerHTML = hist.length ? hist.map(n => `<li><div class="row"><b>Alerte n°${n.alert_id} · ${CLS[n.alert?.cls] || ""}</b>
+      <span class="small muted">${fmtTs(n.sent_at)}</span></div>
+    <div class="small">${n.recipients} habitant(s) · ${n.channel === "msgsms" ? `${n.sent} envoyé(s) par Huawei Cloud` : "mode local (non envoyé)"}</div>
+    <div class="small muted rtl">${esc(n.text_ar.slice(0, 110))}…</div></li>`).join("") : '<li class="muted">Aucun SMS envoyé pour l\'instant.</li>';
+}
+$("rs-alert").onchange = (e) => { rsAlert = e.target.value ? +e.target.value : null; if (rsAlert) smsComposer($("rs-body"), rsAlert); else loadResidentsTab(); };
 
 // ---------------------------------------------------------------- refresh loop
 async function refresh() {
   try {
     await Promise.all([loadKpis(), loadAlerts(), loadCharts(), loadStations(), loadWorkOrders(), loadNotifications(), loadSystem()]);
+    await Promise.all([loadTeamsTab(), loadResidentsTab()]);
     if (drawerNode) openStation(drawerNode);
     $("live").className = "live ok"; $("live").title = "Connecté à l'API";
   } catch (e) { $("live").className = "live ko"; $("live").title = "API injoignable : " + e.message; }

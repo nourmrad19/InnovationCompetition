@@ -117,3 +117,10 @@ def test_start_button_drives_the_team_to_the_leak_in_demo(client, alert_id, tmp_
         assert late["status"] == "done"            # positions after the end are ignored
     finally:
         object.__setattr__(settings, "demo_drive_seconds", 30.0)
+
+
+def test_residents_summary_and_history(client, alert_id):
+    s = client.get("/api/residents/summary").json()
+    assert set(s) >= {"total", "file", "channel"} and s["channel"] == "console"
+    h = client.get("/api/residents/notices").json()
+    assert isinstance(h, list) and (not h or "alert" in h[0])
