@@ -42,15 +42,14 @@ function go(t) {
   tab = t;
   document.querySelectorAll(".nav button").forEach(x => x.classList.toggle("on", x.dataset.tab === t));
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x.id === "tab-" + t));
-  $("page-title").textContent = TITLES[t];
-  setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize());
+    setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize());
     if (t === "valves" && !vPlan) maps.valves.fit(); }, 30);
   refresh();
 }
 
 // ---------------------------------------------------------------- maps
 function baseMap(el) {
-  const map = L.map(el, {zoomControl:true, attributionControl:true, renderer:L.canvas({tolerance:5})});
+  const map = L.map(el, {zoomControl:true, attributionControl:true, renderer:L.canvas({tolerance:5}), zoomSnap:0.25});
   // OpenStreetMap tiles, washed out in CSS (.tiles-soft) to match the SABIL colours; no API key needed
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     {maxZoom:19, className:"tiles-soft", attribution:"© OpenStreetMap"}).addTo(map);
@@ -69,8 +68,6 @@ function baseMap(el) {
 
 async function initMaps() {
   net = await get("/api/network");
-  $("district").textContent = net.district;
-  $("map-note").textContent = net.note;
   pos = Object.fromEntries(net.nodes.map(n => [n.id, [n.lat, n.lon]]));
   pipesById = Object.fromEntries(net.pipes.map(p => [p.id, p]));
   nodeIds = net.nodes.filter(n => n.type === "Junction").map(n => n.id);
@@ -91,7 +88,8 @@ async function initMaps() {
 
 function drawCandidates(m, a) {
   m.cands.clearLayers();
-  const cands = a?.details.candidates || [];
+  // skip nodes that are not on this map (e.g. alerts left in the database from another network)
+  const cands = (a?.details.candidates || []).filter(c => pos[c.node]);
   cands.forEach((c, i) => L.circle(pos[c.node], {radius:170 - i * 40, color:PRIO_COL[a.priority] || "#d63031",
     weight:2, fillOpacity:.22 - i * .06}).bindTooltip(`n°${i + 1} · nœud ${c.node} · ${(c.score * 100).toFixed(0)} % · ~${c.est_size_m3h} m³/h
     <br><b>Cliquer pour le détail de la zone</b>`)
@@ -105,11 +103,11 @@ function drawCandidates(m, a) {
 
 function drawIso(m, iso, closed = null) {
   m.iso.clearLayers();
-  iso.close_pipes.forEach(pid => { const p = pipesById[pid]; if (!p) return;
+  iso.close_pipes.forEach(pid => { const p = pipesById[pid]; if (!p || !pos[p.from] || !pos[p.to]) return;
     const done = closed?.has(pid);
     L.polyline([pos[p.from], pos[p.to]], {color:done ? BRAND.deep : "#d63031", weight:8, opacity:.85, dashArray:done ? null : "7 7"})
       .bindTooltip(`Vanne / conduite ${pid}${done ? " : fermée" : " : à fermer"}`).addTo(m.iso); });
-  iso.nodes_without_water.forEach(n => L.circleMarker(pos[n], {radius:6, color:"#5b6b7a", fillColor:"#b8c3cc", fillOpacity:.95, weight:1.5})
+  iso.nodes_without_water.filter(n => pos[n]).forEach(n => L.circleMarker(pos[n], {radius:6, color:"#5b6b7a", fillColor:"#b8c3cc", fillOpacity:.95, weight:1.5})
     .bindTooltip(`Nœud ${n} : sans eau pendant l'isolement`).addTo(m.iso));
 }
 
@@ -190,13 +188,12 @@ async function loadKpis() {
   $("h-fill").setAttribute("y", y); $("h-wave").setAttribute("transform", `translate(0 ${y - 4})`);
   $("h-score").textContent = h.score;
   $("h-level").innerHTML = `<span class="lvl ${h.level}">${h.level}</span>`;
-  $("h-reasons").innerHTML = h.reasons.slice(0, 3).map(r => `<li>${esc(r)}</li>`).join("") || "<li>Aucun problème détecté</li>";
+  $("h-reasons").textContent = h.reasons[0] || "Aucun problème détecté";
+  $("health-card").title = h.reasons.join("\n") || "Aucun problème détecté";
 }
 
 async function loadSystem() {
   const s = await get("/api/system");
-  $("cloud-chips").innerHTML = s.services.map(x =>
-    `<span class="chip ${x.cloud ? "on" : ""}" title="${esc(x.role)} : ${esc(x.detail)}">${esc(x.short || x.name)}</span>`).join("");
   const on = Object.fromEntries(s.services.map(x => [x.id, x.cloud]));
   document.querySelectorAll(".flow .hw").forEach(e => e.classList.toggle("on", !!on[e.dataset.svc]));
   $("cloud-grid").innerHTML = s.services.map(x => `<div class="svc ${x.cloud ? "on" : ""}">
@@ -391,12 +388,6 @@ function setSirenBtn() {
   $("siren-btn").className = "siren-btn " + (sirenOn ? "on" : "off");
   $("siren-btn").textContent = sirenOn ? "🔔 Sirène activée" : "🔇 Sirène coupée";
 }
-$("siren-test").onclick = () => {
-  if (!sirenOn) $("siren-btn").click();
-  showAlarm({siren:"burst", why:"test", alert:{id:0, cls:"burst", priority:"critical", confidence:.9,
-    opened_at:new Date().toISOString().slice(0, 19), details:{candidates:[{node:net?.stations[0] ?? "21", est_size_m3h:net && big() ? 25 : 450}]}}});
-  $("alarm-title").textContent = "TEST DE LA SIRÈNE";
-};
 $("siren-btn").onclick = () => {
   sirenOn = !sirenOn;
   try { localStorage.setItem("sabil-siren", sirenOn ? "1" : "0"); } catch (e) {}

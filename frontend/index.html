@@ -30,9 +30,8 @@
   </defs>
 </svg>
 
-<aside class="side">
-  <img class="logo" src="/static/img/sabil-logo.png" alt="SABIL">
-  <p class="tagline">Chaque goutte compte</p>
+<header class="topbar">
+  <img class="logo" src="/static/img/sabil-logo.png" alt="SABIL" title="SABIL - chaque goutte compte">
   <nav class="nav">
     <button data-tab="sup" class="on"><svg><use href="#i-map"/></svg>Supervision</button>
     <button data-tab="valves"><svg><use href="#i-pipe"/></svg>Vannes &amp; isolement</button>
@@ -40,32 +39,25 @@
     <button data-tab="wo"><svg><use href="#i-wrench"/></svg>Interventions <span id="nav-wo" class="pill hidden"></span></button>
     <button data-tab="cloud"><svg><use href="#i-cloud"/></svg>Huawei Cloud</button>
   </nav>
-  <div class="health">
-    <svg viewBox="0 0 100 120" class="drop-gauge">
-      <defs><clipPath id="clip-drop"><path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z"/></clipPath></defs>
-      <path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z" fill="#eaf4fa"/>
-      <g clip-path="url(#clip-drop)"><rect id="h-fill" x="0" y="120" width="100" height="120" fill="url(#g-sabil)"/>
-        <path id="h-wave" d="M0 0 Q12.5 -5 25 0 T50 0 T75 0 T100 0 T125 0 V8 H0z" fill="#02c3cb" opacity=".55"/></g>
-      <path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z" fill="none" stroke="url(#g-sabil)" stroke-width="3"/>
-      <text id="h-score" x="50" y="88" text-anchor="middle">-</text>
-    </svg>
-    <div><b>Santé du réseau</b><div id="h-level" class="small"></div></div>
-    <ul id="h-reasons" class="small"></ul>
+  <div class="top-right">
+    <button id="siren-btn" class="siren-btn off" title="Activer ou couper la sirène d'alerte">🔇 Sirène coupée</button>
+    <span id="live" class="live" title="">● direct</span><span id="clock" class="muted small"></span>
   </div>
-</aside>
+</header>
 
 <div class="app">
-  <header class="top">
-    <div><h1 id="page-title">Supervision</h1><div class="small muted">Secteur <b id="district">D1</b> · <span id="map-note"></span></div></div>
-    <div class="top-right">
-      <div id="cloud-chips" class="chips" title="Services Huawei Cloud branchés"></div>
-      <button id="siren-btn" class="siren-btn off" title="Activer la sirène d'alerte">🔇 Sirène coupée</button>
-      <button id="siren-test" class="siren-btn" title="Faire sonner la sirène pour vérifier le son">Tester</button>
-      <span id="live" class="live" title="">● direct</span><span id="clock" class="muted small"></span>
-    </div>
-  </header>
-
   <section class="kpis">
+    <div class="kpi health" id="health-card">
+      <svg viewBox="0 0 100 120" class="drop-gauge">
+        <defs><clipPath id="clip-drop"><path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z"/></clipPath></defs>
+        <path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z" fill="#eaf4fa"/>
+        <g clip-path="url(#clip-drop)"><rect id="h-fill" x="0" y="120" width="100" height="120" fill="url(#g-sabil)"/>
+          <path id="h-wave" d="M0 0 Q12.5 -5 25 0 T50 0 T75 0 T100 0 T125 0 V8 H0z" fill="#02c3cb" opacity=".55"/></g>
+        <path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z" fill="none" stroke="url(#g-sabil)" stroke-width="3"/>
+        <text id="h-score" x="50" y="88" text-anchor="middle">-</text>
+      </svg>
+      <div><label>Santé du réseau</label><div id="h-level"></div><div id="h-reasons" class="small muted"></div></div>
+    </div>
     <div class="kpi"><svg class="ic"><use href="#i-bell"/></svg><span id="k-open">-</span><label>Alertes ouvertes</label><em id="k-crit" class="crit"></em></div>
     <div class="kpi lost"><svg class="ic"><use href="#i-drop"/></svg><span id="k-lost">-</span><label>m³ perdus (fuites en cours)</label></div>
     <div class="kpi saved"><svg class="ic"><use href="#i-drop"/></svg><span id="k-saved">-</span><label>m³ sauvés (estimation)</label></div>
