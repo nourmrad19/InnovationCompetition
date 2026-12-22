@@ -61,7 +61,7 @@ def test_mission_from_dispatch_to_done(client, alert_id):
     done = client.post(f"/api/missions/{wo['id']}/status", json={"status": "done", "t": tok}).json()
     assert done["status"] == "done"
     m = client.get(f"/api/missions/{wo['id']}").json()
-    assert [e["kind"] for e in m["events"]] == ["assigned", "en_route", "on_site", "done"]
+    assert [e["kind"] for e in m["events"]] == ["assigned", "link_sms", "en_route", "on_site", "done"]
     assert m["alert"]["status"] == "resolved"
     assert client.get("/tech/1").status_code == 200
 
@@ -79,3 +79,32 @@ def test_sms_to_residents_of_the_zone(client, alert_id):
                     json={"text_ar": d["text_ar"], "text_en": d["text_en"]}).json()
     assert n["recipients"] == d["residents"] and n["sent"] == 2 and n["demo_skipped"] == d["residents"] - 2
     assert n["channel"] == "console"
+
+
+def test_start_button_drives_the_team_to_the_leak_in_demo(client, alert_id):
+    import time
+    from middleware.settings import settings
+    object.__setattr__(settings, "demo_drive_seconds", 3.0)
+    try:
+        team = next(x for x in client.get(f"/api/teams?alert_id={alert_id}").json() if not x["busy"])
+        client.post("/api/teams", json={"id": team["id"], "name": team["name"], "phone": "+21698000000"})
+        wo = client.post("/api/missions", json={"alert_id": alert_id, "team_id": team["id"]}).json()
+        assert wo["sms"]["to"] == "+21698000000" and wo["sms"]["reason"] == "local"
+        assert wo["sms"]["url"].endswith(wo["tech_url"])
+        assert client.post(f"/api/missions/{wo['id']}/start", json={"t": "bad"}).status_code == 403
+        r = client.post(f"/api/missions/{wo['id']}/start", json={"t": wo["token"]}).json()
+        assert r == {"status": "en_route", "mode": "demo", "seconds": 3.0}
+        seen = []
+        for _ in range(40):
+            m = client.get(f"/api/missions/{wo['id']}").json()
+            seen.append(m["distance_m"])
+            if m["work_order"]["status"] == "on_site":
+                break
+            time.sleep(0.2)
+        assert m["work_order"]["status"] == "on_site" and m["start_distance_m"] > seen[-1]
+        assert [e["kind"] for e in m["events"]][:3] == ["assigned", "link_sms", "en_route"]
+        client.post(f"/api/missions/{wo['id']}/status", json={"status": "done", "t": wo["token"]})
+        late = client.post(f"/api/missions/{wo['id']}/position", json={"lat": 1, "lon": 1, "t": wo["token"]}).json()
+        assert late["status"] == "done"            # positions after the end are ignored
+    finally:
+        object.__setattr__(settings, "demo_drive_seconds", 30.0)

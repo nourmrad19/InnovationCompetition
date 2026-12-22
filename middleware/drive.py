@@ -22,6 +22,8 @@ def main() -> None:
     args = ap.parse_args()
     c = httpx.Client(base_url=args.url, timeout=60)
     m = c.get(f"/api/missions/{args.work_order}").json()
+    if m["work_order"]["status"] == "done":
+        raise SystemExit(f"Mission {args.work_order} is already finished. Use the number shown in the mission window.")
     tok = m["tech_url"].split("t=", 1)[1]
     route = c.get(f"/api/missions/{args.work_order}/route").json()
     # start at the team's base, then follow the pipes (the streets above them) to the leak

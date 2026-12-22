@@ -610,10 +610,20 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZon
 // ---------------------------------------------------------------- field: team, mission, residents SMS
 const MS = {assigned:"Assignée", en_route:"En route", on_site:"Sur place", done:"Terminée"};
 const MS_ORDER = ["assigned", "en_route", "on_site", "done"];
-const EV = {assigned:"Équipe envoyée", en_route:"Départ (GPS reçu)", on_site:"Arrivée sur place", done:"Mission terminée",
-  residents_sms:"SMS aux habitants"};
+const EV = {assigned:"Équipe envoyée", link_sms:"Lien de mission au technicien", en_route:"Départ", on_site:"Arrivée sur place",
+  done:"Mission terminée", residents_sms:"SMS aux habitants"};
 const km = (m) => m == null ? "-" : m >= 1000 ? num(m / 1000, 1) + " km" : int(m) + " m";
-let missionId = null, missionTimer = null, gmapFrom = null, smsAlert = null;
+let missionId = null, missionTimer = null, missionEvery = 0, gmapFrom = null, gmapAt = 0, smsAlert = null;
+
+function smsLine(sms, team) {
+  if (!sms) return '<p class="small muted">-</p>';
+  if (sms.reason === "no_phone") return `<div class="note warn">Aucun numéro de téléphone pour ${esc(team.name)} : le lien n'a pas été envoyé.
+    Ajoutez le numéro dans la fenêtre « Choisir l'équipe ».</div>`;
+  if (sms.sent) return `<div class="note ok">Lien envoyé par SMS au ${esc(sms.to)} à ${fmtTs(sms.at).slice(11)}.</div>`;
+  if (sms.reason === "local") return `<div class="note">Mode local : aucun SMS ne part. En production, le lien est envoyé par SMS au ${esc(sms.to)}.
+    Pour tester ici : <a href="${esc(sms.url)}" target="_blank" rel="noopener">page du technicien</a>.</div>`;
+  return `<div class="note warn">Échec de l'envoi du SMS au ${esc(sms.to)}. Vérifiez la configuration Message &amp; SMS.</div>`;
+}
 
 function closeModals() {
   ["team-modal", "mission-modal", "sms-modal"].forEach(id => $(id).classList.add("hidden"));
@@ -631,15 +641,21 @@ async function openTeams(a) {
   $("team-modal").classList.remove("hidden");
   $("tm-body").innerHTML = '<p class="muted">Chargement des équipes…</p>';
   const teams = await get(`/api/teams?alert_id=${a.id}`);
-  $("tm-body").innerHTML = `<p class="small muted">Les équipes libres sont classées de la plus proche à la plus éloignée de la fuite.</p>
+  $("tm-body").innerHTML = `<p class="small muted">Les équipes libres sont classées de la plus proche à la plus éloignée de la fuite.
+    Le lien de mission est envoyé automatiquement par SMS au numéro du chef d'équipe.</p>
     <div class="teams">${teams.map((t, i) => `<div class="team ${t.busy ? "busy" : ""}">
       <div class="row"><b>${esc(t.name)}</b>${t.busy ? `<span class="tag s-open">En mission (OT n°${t.work_order_id} · ${MS[t.mission_status]})</span>`
         : i === 0 ? '<span class="tag s-resolved">Disponible · la plus proche</span>' : '<span class="tag s-resolved">Disponible</span>'}</div>
-      <div class="small">${esc(t.leader || "-")}${t.phone ? " · " + esc(t.phone) : ""} · ${esc(t.vehicle || "")}</div>
+      <div class="small">${esc(t.leader || "-")} · ${esc(t.vehicle || "")}</div>
+      <label class="tphone">📱 <input data-phone="${t.id}" data-name="${esc(t.name)}" value="${esc(t.phone || "")}" placeholder="N° du chef d'équipe (+216…)"></label>
       <div class="small muted">Base : ${esc(t.base_label || "-")}</div>
       <div class="tdist"><b>${km(t.distance_m)}</b><span>≈ ${t.eta_min ?? "-"} min</span></div>
       <button data-team-id="${t.id}" class="${t.busy ? "" : "primary"}" ${t.busy ? "disabled" : ""}>Envoyer cette équipe</button></div>`).join("")}</div>`;
+  $("tm-body").querySelectorAll("input[data-phone]").forEach(i => i.onchange = () =>
+    post("/api/teams", {id:+i.dataset.phone, name:i.dataset.name, phone:i.value.trim()}));
   $("tm-body").querySelectorAll("button[data-team-id]").forEach(b => b.onclick = async () => {
+    const ph = $("tm-body").querySelector(`input[data-phone="${b.dataset.teamId}"]`);
+    if (ph) await post("/api/teams", {id:+b.dataset.teamId, name:ph.dataset.name, phone:ph.value.trim()});
     b.disabled = true; b.textContent = "Envoi…";
     const wo = await post("/api/missions", {alert_id:a.id, team_id:+b.dataset.teamId});
     $("team-modal").classList.add("hidden");
@@ -650,7 +666,7 @@ async function openTeams(a) {
 
 // 2. follow the mission on Google Maps until the team is on site, then "mission done"
 async function openMission(id) {
-  missionId = id; gmapFrom = null; $("ms-gmap").src = "about:blank";
+  missionId = id; gmapFrom = null; missionEvery = 0; $("ms-gmap").src = "about:blank";
   $("mission-modal").classList.remove("hidden");
   await loadMission();
   clearInterval(missionTimer); missionTimer = setInterval(loadMission, 5000);
@@ -668,18 +684,22 @@ async function loadMission() {
   $("ms-close").onclick = () => { $("mission-modal").classList.add("hidden"); missionId = null; clearInterval(missionTimer); };
   // Google Maps: route from the team (GPS, else its base) to the leak; reload the frame only when the team moved > 40 m
   const here = m.position ? [m.position.lat, m.position.lon] : [m.team.base_lat, m.team.base_lon];
-  const moved = !gmapFrom || haversine(gmapFrom, here) > 40;
-  if (m.google.embed && moved && st !== "done") { $("ms-gmap").src = m.google.embed; gmapFrom = here; }
+  const moved = !gmapFrom || (haversine(gmapFrom, here) > 40 && Date.now() - gmapAt > 10000);   // no flicker while driving
+  if (m.google.embed && moved && st !== "done") { $("ms-gmap").src = m.google.embed; gmapFrom = here; gmapAt = Date.now(); }
+  const every = st === "en_route" ? 1500 : 5000;
+  if (every !== missionEvery) { missionEvery = every; clearInterval(missionTimer); missionTimer = setInterval(loadMission, every); }
   if (st === "done" && m.google.place && !$("ms-gmap").src.includes("q=")) $("ms-gmap").src = m.google.place;
   $("ms-gdir").href = m.google.directions || "#";
   $("ms-maphint").textContent = m.position ? "Itinéraire depuis la position GPS de l'équipe" : "Itinéraire depuis la base de l'équipe";
-  const techUrl = location.origin + m.tech_url;
   const lastSms = m.notices[0];
   $("ms-side").innerHTML = `
     <div class="steps">${MS_ORDER.map((s, i) => `<div class="${i < k ? "done" : i === k ? "on" : ""}">${MS[s]}</div>`).join("")}</div>
     <div class="zks two">
-      <div class="zk"><b>${st === "done" ? "✓" : km(m.distance_m)}</b><span>${st === "done" ? "mission terminée" : "jusqu'à la fuite"}</span></div>
+      <div class="zk"><b>${st === "done" ? "✓" : st === "on_site" ? "Sur place" : km(m.distance_m)}</b><span>${st === "done" ? "mission terminée" : "jusqu'à la fuite"}</span></div>
       <div class="zk"><b>${st === "done" || st === "on_site" ? "-" : "≈ " + (m.eta_min ?? "-") + " min"}</b><span>arrivée estimée</span></div></div>
+    <div class="ms-bar"><i style="width:${st === "on_site" || st === "done" ? 100 : st === "en_route" && m.start_distance_m && m.distance_m != null
+      ? Math.max(0, Math.min(100, (1 - m.distance_m / m.start_distance_m) * 100)) : 0}%"></i></div>
+    ${st === "assigned" ? '<div class="note">En attente : le technicien doit appuyer sur « Démarrer la mission » sur son téléphone.</div>' : ""}
     ${st === "on_site" ? '<div class="note ok">L\'équipe est sur place. Cliquez « Mission terminée » quand la réparation est faite.</div>' : ""}
     ${st !== "done" && st !== "on_site" ? `<div class="note">Arrivée détectée automatiquement à moins de ${m.arrive_m} m de la fuite.</div>` : ""}
     <div class="ms-actions">
@@ -688,16 +708,14 @@ async function loadMission() {
       ${st !== "done" ? `<button data-ms="sms">${lastSms ? "Renvoyer un SMS aux habitants" : "Prévenir les habitants (SMS)"}</button>` : ""}
     </div>
     ${lastSms ? `<div class="note">SMS envoyé à ${lastSms.recipients} habitant(s) le ${fmtTs(lastSms.sent_at)} (${lastSms.channel === "msgsms" ? "Huawei Message & SMS" : "mode local"}).</div>` : ""}
-    <h3>Lien pour le téléphone du technicien</h3>
-    <div class="link"><input readonly value="${esc(techUrl)}"><button data-ms="copy">Copier</button><a href="${esc(techUrl)}" target="_blank" rel="noopener">Ouvrir</a></div>
-    <p class="small muted">Le technicien ouvre ce lien : son GPS est suivi ici et il navigue avec Google Maps.</p>
+    <h3>Lien de mission du technicien</h3>
+    ${smsLine(m.link_sms, m.team)}
     <h3>Équipe</h3>
     <p class="small">${esc(m.team.leader || "-")}${m.team.phone ? ` · <a href="tel:${esc(m.team.phone)}">${esc(m.team.phone)}</a>` : ""} · ${esc(m.team.vehicle || "")}</p>
     <h3>Historique</h3>
     <ul class="plain small timeline">${m.events.map(e => `<li><b>${fmtTs(e.at).slice(11)}</b> ${EV[e.kind] || e.kind}${e.note ? " · " + esc(e.note) : ""}</li>`).join("")}</ul>`;
   $("ms-side").querySelectorAll("button[data-ms]").forEach(b => b.onclick = async () => {
     const v = b.dataset.ms;
-    if (v === "copy") { navigator.clipboard?.writeText(techUrl); b.textContent = "Copié ✓"; return; }
     if (v === "sms") return openSms(w.alert_id, w.id);
     if (v === "done" && !confirm("Confirmer que la fuite est réparée et que la mission est terminée ?")) return;
     await post(`/api/missions/${w.id}/operator-status`, {status:v});

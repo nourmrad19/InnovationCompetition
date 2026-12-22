@@ -9,7 +9,7 @@
 <style>
 :root{--navy:#003161;--deep:#003470;--blue:#0186d0;--cyan:#02c3cb;--grad:linear-gradient(135deg,#003470,#0186d0 55%,#02c3cb);
   --crit:#d63031;--ok:#14a38b;--muted:#5f7183;--line:#e1eaf1}
-*{box-sizing:border-box}body{margin:0;font:16px/1.45 Montserrat,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f2f7fb;color:#0f2740}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font:16px/1.45 Montserrat,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f2f7fb;color:#0f2740}
 header{background:var(--grad);color:#fff;padding:14px 16px 18px;display:flex;align-items:center;gap:12px}
 header img{height:42px;background:#fff;border-radius:10px;padding:3px}
 header b{font-size:18px;display:block}header span{font-size:13px;opacity:.9}
@@ -23,6 +23,9 @@ button,a.btn{display:block;width:100%;border:none;border-radius:14px;padding:16p
 .done{background:var(--ok);color:#fff}.danger{background:var(--crit);color:#fff}
 button:disabled{opacity:.45}
 iframe{width:100%;height:230px;border:0;border-radius:12px}
+.bar{height:12px;border-radius:8px;background:#e6eef4;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;width:0;background:var(--grad);transition:width .9s linear}
+.arrived{background:#e0f6f1;border:2px solid var(--ok);color:#0b6b5a;border-radius:16px;padding:14px;font-weight:800;text-align:center;font-size:18px}
+.start{font-size:20px;padding:20px}
 .gps{display:flex;align-items:center;gap:8px;font-size:13px}.dot{width:10px;height:10px;border-radius:50%;background:#bbb}.dot.on{background:var(--ok);animation:p 1.2s infinite}
 @keyframes p{50%{opacity:.3}}
 .warn{background:#fff4e5;border:1px solid #f5c98a;color:#8a4b00;border-radius:12px;padding:10px;font-size:13px}
@@ -35,15 +38,17 @@ iframe{width:100%;height:230px;border:0;border-radius:12px}
     <div class="muted">Distance jusqu'à la fuite</div>
     <div class="big" id="dist">-</div>
     <div class="muted" id="eta"></div>
+    <div class="bar"><i id="bar"></i></div>
   </div>
   <div class="steps"><div data-s="assigned">Assignée</div><div data-s="en_route">En route</div><div data-s="on_site">Sur place</div><div data-s="done">Terminée</div></div>
   <div id="secure" class="warn" hidden>Le GPS du navigateur ne marche qu'en HTTPS. Ouvrez le lien https de la mission (serveur sur Huawei Cloud).</div>
-  <button id="gps" class="primary">📍 Démarrer le suivi GPS</button>
-  <div class="gps"><span id="gps-dot" class="dot"></span><span id="gps-txt">Position non envoyée</span></div>
+  <button id="start" class="primary start">▶ Démarrer la mission</button>
+  <div id="arrived" class="arrived" hidden>✅ Vous êtes sur place</div>
+  <div class="gps"><span id="gps-dot" class="dot"></span><span id="gps-txt">Appuyez sur « Démarrer » au moment de prendre la route.</span></div>
   <a id="nav" class="btn ghost" target="_blank" rel="noopener">🧭 Naviguer avec Google Maps</a>
   <iframe id="map" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Lieu de la fuite"></iframe>
   <div class="card"><b>Consignes</b><p id="instr" class="muted"></p></div>
-  <button id="onsite" class="ghost">Je suis sur place</button>
+  <button id="onsite" class="ghost" hidden>Je suis sur place</button>
   <button id="finish" class="done" disabled>✔ Mission terminée</button>
   <p class="muted" style="text-align:center">Gardez cette page ouverte pendant le trajet.</p>
 </main>
@@ -53,22 +58,32 @@ const CLS = {burst:"Casse", growing_leak:"Fuite qui s'aggrave", background_leak:
   operational_change:"Manœuvre vanne / pompe", sensor_fault:"Panne de capteur"};
 const ORDER = ["assigned", "en_route", "on_site", "done"];
 const $ = (x) => document.getElementById(x);
-let watch = null, lastSent = 0, status = "assigned";
+const fmtD = (m) => m == null ? "-" : m >= 1000 ? (m / 1000).toFixed(1).replace(".", ",") + " km" : m + " m";
+let watch = null, lastSent = 0, status = "assigned", timer = null, mode = null;
 
 async function load() {
   const m = await (await fetch(`/api/missions/${id}`)).json();
   status = m.work_order.status;
   $("h-sub").textContent = `${m.team.name} · ${CLS[m.alert?.cls] || ""} · nœud ${m.leak?.node || "-"}`;
-  $("dist").textContent = m.distance_m == null ? "-" : m.distance_m >= 1000 ? (m.distance_m / 1000).toFixed(1) + " km" : m.distance_m + " m";
-  $("eta").textContent = m.eta_min != null && status !== "done" ? `≈ ${m.eta_min} min en voiture` : "";
+  $("dist").textContent = status === "done" ? "Mission terminée" : status === "on_site" ? "Sur place" : fmtD(m.distance_m);
+  $("eta").textContent = status === "en_route" && m.eta_min != null ? `≈ ${Math.max(1, m.eta_min)} min de route` : "";
+  const d0 = m.start_distance_m;
+  $("bar").style.width = status === "on_site" || status === "done" ? "100%" :
+    d0 && m.distance_m != null && status === "en_route" ? Math.max(0, Math.min(100, (1 - m.distance_m / d0) * 100)) + "%" : "0%";
   $("instr").textContent = m.work_order.instructions;
   if (m.google.navigate) $("nav").href = m.google.navigate;
   if (m.google.place && !$("map").src) $("map").src = m.google.place;
   const k = ORDER.indexOf(status);
   document.querySelectorAll(".steps div").forEach((d, i) => d.className = i < k ? "done" : i === k ? "on" : "");
+  $("start").hidden = status !== "assigned";
+  $("arrived").hidden = status !== "on_site";
   $("finish").disabled = status !== "on_site";
-  $("onsite").disabled = !["assigned", "en_route"].includes(status);
-  if (status === "done") { $("gps").disabled = true; stop(); $("finish").textContent = "Mission terminée ✓"; }
+  $("onsite").hidden = !(status === "en_route" && mode === "gps");
+  if (status === "en_route" && !timer) timer = setInterval(load, 1000);     // live distance while driving
+  if (status !== "en_route" && timer) { clearInterval(timer); timer = null; }
+  if (status === "en_route" && mode == null) mode = "unknown";
+  if (status === "on_site" || status === "done") { stop(); $("gps-txt").textContent = status === "done" ? "Mission terminée. Merci !" : "Arrivée enregistrée. Réparez, puis appuyez sur « Mission terminée »."; }
+  if (status === "done") $("finish").textContent = "Mission terminée ✓";
 }
 
 async function post(path, body) {
@@ -79,25 +94,32 @@ async function post(path, body) {
 
 function stop() { if (watch != null) navigator.geolocation.clearWatch(watch); watch = null; $("gps-dot").className = "dot"; }
 
-$("gps").onclick = () => {
+function startGps() {
   if (!window.isSecureContext || !navigator.geolocation) { $("secure").hidden = false; return; }
-  if (watch != null) { stop(); $("gps").textContent = "📍 Démarrer le suivi GPS"; return; }
   watch = navigator.geolocation.watchPosition(async p => {
     if (Date.now() - lastSent < 5000) return;          // one position every 5 s is enough
     lastSent = Date.now();
-    const r = await post(`/api/missions/${id}/position`, {lat:p.coords.latitude, lon:p.coords.longitude, accuracy:p.coords.accuracy});
+    await post(`/api/missions/${id}/position`, {lat:p.coords.latitude, lon:p.coords.longitude, accuracy:p.coords.accuracy});
     $("gps-dot").className = "dot on";
-    $("gps-txt").textContent = `Position envoyée à ${new Date().toLocaleTimeString("fr-FR")} (±${Math.round(p.coords.accuracy)} m)`;
-    if (r.status !== status) load(); else $("dist").textContent = r.distance_m >= 1000 ? (r.distance_m / 1000).toFixed(1) + " km" : r.distance_m + " m";
+    $("gps-txt").textContent = `Position GPS envoyée à ${new Date().toLocaleTimeString("fr-FR")} (±${Math.round(p.coords.accuracy)} m)`;
   }, e => { $("gps-txt").textContent = "GPS indisponible : " + e.message; }, {enableHighAccuracy:true, maximumAge:5000, timeout:20000});
-  $("gps").textContent = "⏸ Arrêter le suivi GPS";
+}
+
+$("start").onclick = async () => {
+  $("start").disabled = true; $("start").textContent = "Départ…";
+  const r = await post(`/api/missions/${id}/start`, {});
+  mode = r.mode;
+  if (r.mode === "gps") startGps();
+  $("gps-dot").className = "dot on";
+  $("gps-txt").textContent = r.mode === "demo" ? `En route (trajet de démonstration, ${Math.round(r.seconds)} s)` : "En route : suivi GPS actif";
+  load();
 };
 $("onsite").onclick = async () => { await post(`/api/missions/${id}/status`, {status:"on_site"}); load(); };
 $("finish").onclick = async () => {
   if (!confirm("Confirmer que la fuite est réparée et la mission terminée ?")) return;
   await post(`/api/missions/${id}/status`, {status:"done"}); load();
 };
-load(); setInterval(load, 15000);
+load(); setInterval(() => { if (!timer) load(); }, 10000);
 </script>
 </body>
 </html>

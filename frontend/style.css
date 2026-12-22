@@ -257,3 +257,5 @@ textarea[dir=rtl]{font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif;f
 .zactions{align-items:center}
 .board{grid-template-columns:repeat(4,1fr)}
 @media (max-width:900px){.ms-grid{grid-template-columns:1fr}.board{grid-template-columns:1fr}}
+.ms-bar{height:10px;border-radius:6px;background:#e6eef4;overflow:hidden}.ms-bar i{display:block;height:100%;background:var(--grad);transition:width 1.2s linear}
+.tphone{display:flex;align-items:center;gap:6px;font-size:12px;margin:4px 0}.tphone input{flex:1;font-size:12px;padding:5px 8px}

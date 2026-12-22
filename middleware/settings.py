@@ -23,6 +23,10 @@ class Settings:
     smn_topic_urn: str = field(default_factory=lambda: _env("SMN_TOPIC_URN"))
     hw_ak: str = field(default_factory=lambda: _env("HUAWEICLOUD_SDK_AK"))
     hw_sk: str = field(default_factory=lambda: _env("HUAWEICLOUD_SDK_SK"))
+    # Public address of the dashboard, used in the mission link sent by SMS (e.g. https://sabil.example.tn)
+    public_url: str = field(default_factory=lambda: _env("PUBLIC_URL"))
+    # Demo: seconds of a simulated drive to the leak when the technician presses "start" (0 = real phone GPS only)
+    demo_drive_seconds: float = field(default_factory=lambda: float(_env("DEMO_DRIVE_SECONDS", "30")))
     # SMS to residents of a leak zone: console (log only) | msgsms (Huawei Cloud Message & SMS)
     resident_sms_mode: str = field(default_factory=lambda: _env("RESIDENT_SMS_MODE", "console"))
     msgsms_url: str = field(default_factory=lambda: _env(

@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 import asyncio
 import json
 
@@ -67,6 +67,10 @@ class PositionIn(BaseModel):
     lon: float = Field(ge=-180, le=180)
     accuracy: float | None = None
     t: str = ""                       # technician token from the mission link
+
+
+class TokenIn(BaseModel):
+    t: str = ""
 
 
 class TechStatusIn(BaseModel):
@@ -263,10 +267,10 @@ def upsert_team(t: TeamIn):
 
 
 @app.post("/api/missions")
-def dispatch(d: DispatchIn):
-    """Send a team to an alert: work order + technician link."""
+def dispatch(d: DispatchIn, request: Request):
+    """Send a team to an alert: work order, and the mission link goes to the team leader by SMS."""
     try:
-        return field().dispatch(d.alert_id, d.team_id)
+        return field().dispatch(d.alert_id, d.team_id, str(request.base_url))
     except KeyError as e:
         raise HTTPException(404, f"not found: {e}")
 
@@ -295,6 +299,18 @@ def mission_position(wo_id: int, p: PositionIn):
         raise HTTPException(403, "bad mission link")
     try:
         return f.position(wo_id, p.lat, p.lon, p.accuracy)
+    except KeyError:
+        raise HTTPException(404, "work order not found")
+
+
+@app.post("/api/missions/{wo_id}/start")
+def mission_start(wo_id: int, u: TokenIn):
+    """The technician presses 'Démarrer la mission'."""
+    f = field()
+    if not f.check_token(wo_id, u.t):
+        raise HTTPException(403, "bad mission link")
+    try:
+        return f.start(wo_id)
     except KeyError:
         raise HTTPException(404, "work order not found")
 

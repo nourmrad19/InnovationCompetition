@@ -17,6 +17,8 @@ import io
 import logging
 import math
 import secrets
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -114,19 +116,89 @@ class Field:
             return out
 
     # ---------------- missions ----------------
-    def dispatch(self, alert_id: int, team_id: int) -> dict:
+    def dispatch(self, alert_id: int, team_id: int, base_url: str = "") -> dict:
         self.seed_teams()
         with session() as s:
             t = s.get(Team, team_id)
             if not t:
                 raise KeyError(f"team {team_id}")
-            name = t.name
+            name, phone = t.name, t.phone
+            a = s.get(Alert, alert_id)
+            where = self.leak_point(a) if a else None
+            cls = a.cls if a else ""
         wo = self.svc.create_work_order(alert_id, team=name)
         token = secrets.token_urlsafe(12)
         cache.set(f"mission:token:{wo['id']}", token)
         self._event(wo["id"], "assigned", note=f"{name} envoyée")
+        url = (settings.public_url or base_url).rstrip("/") + f"/tech/{wo['id']}?t={token}"
+        sms = self.sms_technician(wo["id"], phone, url, cls, where[0] if where else "")
         events.publish("mission", {"work_order_id": wo["id"], "status": "assigned", "team": name, "alert_id": alert_id})
-        return {**wo, "token": token, "tech_url": f"/tech/{wo['id']}?t={token}"}
+        return {**wo, "token": token, "tech_url": f"/tech/{wo['id']}?t={token}", "sms": sms}
+
+    def sms_technician(self, wo_id: int, phone: str, url: str, cls: str, node: str) -> dict:
+        """The mission link goes to the team leader's phone by SMS (no button to press)."""
+        kind = {"burst": "casse", "growing_leak": "fuite", "background_leak": "fuite"}.get(cls, "intervention")
+        text = f"SABIL - mission n°{wo_id} : {kind} au noeud {node}. Ouvrez ce lien et appuyez sur Démarrer : {url}"
+        mode = settings.resident_sms_mode
+        if not phone:
+            out = {"sent": False, "to": "", "channel": mode, "reason": "no_phone"}
+            note = "pas de numéro pour cette équipe : SMS non envoyé"
+        elif mode == "msgsms":
+            ok = send_msgsms([phone], text) > 0
+            out = {"sent": ok, "to": phone, "channel": mode}
+            note = f"lien envoyé par SMS au {phone}" if ok else f"échec de l'envoi du SMS au {phone}"
+        else:
+            log.warning("SMS to technician %s (local mode, not sent):\n%s", phone, text)
+            out = {"sent": False, "to": phone, "channel": mode, "reason": "local"}
+            note = f"mode local : SMS au {phone} écrit dans le journal du serveur"
+        out.update(url=url, at=utcnow().isoformat(timespec="seconds"))
+        cache.set(f"mission:sms:{wo_id}", out)
+        self._event(wo_id, "link_sms", note=note)
+        return out
+
+    # ---------------- the technician presses "start" ----------------
+    def start(self, wo_id: int) -> dict:
+        """'Démarrer la mission': the team takes the road. With DEMO_DRIVE_SECONDS > 0 the drive from the team's
+        base to the leak is simulated (positions every second); otherwise the phone sends its real GPS."""
+        m = self.mission(wo_id)
+        st = m["work_order"]["status"]
+        if st == "done":
+            return {"status": st, "mode": "none"}
+        demo = settings.demo_drive_seconds > 0
+        base = (m["team"]["base_lat"], m["team"]["base_lon"])
+        if demo:
+            cache.set(f"mission:trail:{wo_id}", [])               # the simulated drive starts at the team's base
+        d0 = haversine_m(base, (m["leak"]["lat"], m["leak"]["lon"])) if m["leak"] else None
+        cache.set(f"mission:d0:{wo_id}", d0)
+        if st == "assigned":
+            self.set_status(wo_id, "en_route", *base, note="départ (démonstration)" if demo else "départ")
+        if demo and m["leak"]:
+            threading.Thread(target=self._drive, args=(wo_id, settings.demo_drive_seconds), daemon=True).start()
+        return {"status": "en_route" if st == "assigned" else st, "mode": "demo" if demo else "gps",
+                "seconds": settings.demo_drive_seconds if demo else None}
+
+    def _points(self, wo_id: int, step_m: float = 20) -> list[tuple[float, float]]:
+        pts = [(p["lat"], p["lon"]) for p in self.route(wo_id, from_base=True)]
+        m = self.mission(wo_id)
+        pts.insert(0, (m["team"]["base_lat"], m["team"]["base_lon"]))
+        out = []
+        for a, b in zip(pts, pts[1:]):
+            n = max(1, int(haversine_m(a, b) // step_m))
+            out += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n)]
+        return out + [pts[-1]]
+
+    def _drive(self, wo_id: int, seconds: float) -> None:
+        try:
+            pts = self._points(wo_id)
+            k = max(1, int(seconds))                             # one position per second
+            idx = [round(i * (len(pts) - 1) / k) for i in range(1, k + 1)]
+            for i in idx:
+                time.sleep(seconds / k)
+                r = self.position(wo_id, *pts[i], accuracy=8)
+                if r["status"] in ("on_site", "done"):
+                    return
+        except Exception as exc:
+            log.error("demo drive of mission %s failed: %s", wo_id, exc)
 
     def _event(self, wo_id: int, kind: str, lat=None, lon=None, note: str = "") -> None:
         with session() as s:
@@ -156,6 +228,8 @@ class Field:
                 raise KeyError(wo_id)
             a = s.get(Alert, w.alert_id)
             status = w.status
+        if status == "done":                                    # a finished mission is not tracked any more
+            return {"status": status, "distance_m": None}
         trail = cache.get(f"mission:trail:{wo_id}", [])
         p = {"lat": _f(lat), "lon": _f(lon), "acc": accuracy,
              "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")}
@@ -177,14 +251,14 @@ class Field:
         events.publish("mission", {"work_order_id": wo_id, "status": status, "team": w["team"], "alert_id": w["alert_id"]})
         return w
 
-    def route(self, wo_id: int) -> list[dict]:
+    def route(self, wo_id: int, from_base: bool = False) -> list[dict]:
         """Path along the network pipes from the team's base (or last position) to the leak: used by the demo
         driver and drawn on the dashboard. Real teams follow the streets with Google Maps."""
         m = self.mission(wo_id)
         if not m["leak"]:
             return []
         geo = self.svc._geo
-        here = m["position"] or {"lat": m["team"]["base_lat"], "lon": m["team"]["base_lon"]}
+        here = (None if from_base else m["position"]) or {"lat": m["team"]["base_lat"], "lon": m["team"]["base_lon"]}
         start = min(geo, key=lambda n: haversine_m((here["lat"], here["lon"]), geo[n]))
         G = self.svc._graph() if hasattr(self.svc, "_graph") else None
         if G is None:
@@ -223,6 +297,9 @@ class Field:
             "distance_m": round(dist) if dist is not None else None,
             "eta_min": round(dist / 1000 / SPEED_KMH * 60) if dist is not None else None,
             "arrive_m": ARRIVE_M, "events": ev, "notices": notices,
+            "start_distance_m": cache.get(f"mission:d0:{wo_id}"),
+            "link_sms": cache.get(f"mission:sms:{wo_id}"),
+            "demo_drive_seconds": settings.demo_drive_seconds,
             "google": {
                 "directions": f"https://www.google.com/maps/dir/?api=1&origin={origin}&destination={dest}&travelmode=driving"
                 if dest else None,
