@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#003470">
 <title>SABIL - mission terrain</title>
 <link rel="icon" href="/static/img/favicon.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <style>
 :root{--navy:#003161;--deep:#003470;--blue:#0186d0;--cyan:#02c3cb;--grad:linear-gradient(135deg,#003470,#0186d0 55%,#02c3cb);
   --crit:#d63031;--ok:#14a38b;--muted:#5f7183;--line:#e1eaf1}
@@ -29,30 +30,35 @@ iframe{width:100%;height:230px;border:0;border-radius:12px}
 .gps{display:flex;align-items:center;gap:8px;font-size:13px}.dot{width:10px;height:10px;border-radius:50%;background:#bbb}.dot.on{background:var(--ok);animation:p 1.2s infinite}
 @keyframes p{50%{opacity:.3}}
 .warn{background:#fff4e5;border:1px solid #f5c98a;color:#8a4b00;border-radius:12px;padding:10px;font-size:13px}
+#live{width:100%;height:58vh;min-height:320px;border-radius:16px;border:1px solid var(--line)}
+.lm-car-in{width:44px;height:44px;border-radius:50%;background:var(--grad);display:grid;place-items:center;border:3px solid #fff;box-shadow:0 4px 14px rgba(0,52,112,.45);transition:transform .4s}
+.lm-leak{position:relative}.lm-leak svg{position:relative;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}
+.lm-pulse{position:absolute;left:50%;bottom:0;width:26px;height:26px;margin-left:-13px;margin-bottom:-13px;border-radius:50%;background:rgba(214,48,49,.45);animation:ring 1.8s ease-out infinite}
+@keyframes ring{0%{transform:scale(.6);opacity:.9}100%{transform:scale(4);opacity:0}}
+.lm-base span{display:grid;place-items:center;width:24px;height:24px;border-radius:7px;background:#003470;color:#fff;font-weight:800;font-size:12px;border:2px solid #fff}
+.lm-chip{background:#fff;border-radius:12px;padding:8px 12px;font-weight:600;font-size:15px;color:#003161;box-shadow:0 4px 14px rgba(0,49,97,.2)}
+.lm-chip b{font-size:20px;font-weight:800}.lm-chip span{color:#5f7183;font-size:12px;font-weight:500}.lm-chip.ok{background:#14a38b;color:#fff}
 </style>
 </head>
 <body>
 <header><img src="/static/img/sabil-mark.png" alt=""><div><b>Mission SABIL</b><span id="h-sub">chargement…</span></div></header>
 <main>
-  <div class="card">
-    <div class="muted">Distance jusqu'à la fuite</div>
-    <div class="big" id="dist">-</div>
-    <div class="muted" id="eta"></div>
-    <div class="bar"><i id="bar"></i></div>
-  </div>
+  <div id="live"></div>
   <div class="steps"><div data-s="assigned">Assignée</div><div data-s="en_route">En route</div><div data-s="on_site">Sur place</div><div data-s="done">Terminée</div></div>
   <div id="secure" class="warn" hidden>Le GPS du navigateur ne marche qu'en HTTPS. Ouvrez le lien https de la mission (serveur sur Huawei Cloud).</div>
   <button id="start" class="primary start">▶ Démarrer la mission</button>
   <div id="arrived" class="arrived" hidden>✅ Vous êtes sur place</div>
   <div class="gps"><span id="gps-dot" class="dot"></span><span id="gps-txt">Appuyez sur « Démarrer » au moment de prendre la route.</span></div>
   <a id="nav" class="btn ghost" target="_blank" rel="noopener">🧭 Naviguer avec Google Maps</a>
-  <iframe id="map" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Lieu de la fuite"></iframe>
   <div class="card"><b>Consignes</b><p id="instr" class="muted"></p></div>
   <button id="onsite" class="ghost" hidden>Je suis sur place</button>
   <button id="finish" class="done" disabled>✔ Mission terminée</button>
   <p class="muted" style="text-align:center">Gardez cette page ouverte pendant le trajet.</p>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/static/livemap.js"></script>
 <script>
+const live = new LiveMission(document.getElementById("live"));
 const id = location.pathname.split("/").pop(), tok = new URLSearchParams(location.search).get("t") || "";
 const CLS = {burst:"Casse", growing_leak:"Fuite qui s'aggrave", background_leak:"Fuite de fond", unusual_consumption:"Consommation inhabituelle",
   operational_change:"Manœuvre vanne / pompe", sensor_fault:"Panne de capteur"};
@@ -65,14 +71,9 @@ async function load() {
   const m = await (await fetch(`/api/missions/${id}`)).json();
   status = m.work_order.status;
   $("h-sub").textContent = `${m.team.name} · ${CLS[m.alert?.cls] || ""} · nœud ${m.leak?.node || "-"}`;
-  $("dist").textContent = status === "done" ? "Mission terminée" : status === "on_site" ? "Sur place" : fmtD(m.distance_m);
-  $("eta").textContent = status === "en_route" && m.eta_min != null ? `≈ ${Math.max(1, m.eta_min)} min de route` : "";
-  const d0 = m.start_distance_m;
-  $("bar").style.width = status === "on_site" || status === "done" ? "100%" :
-    d0 && m.distance_m != null && status === "en_route" ? Math.max(0, Math.min(100, (1 - m.distance_m / d0) * 100)) + "%" : "0%";
+  live.update(m);
   $("instr").textContent = m.work_order.instructions;
   if (m.google.navigate) $("nav").href = m.google.navigate;
-  if (m.google.place && !$("map").src) $("map").src = m.google.place;
   const k = ORDER.indexOf(status);
   document.querySelectorAll(".steps div").forEach((d, i) => d.className = i < k ? "done" : i === k ? "on" : "");
   $("start").hidden = status !== "assigned";

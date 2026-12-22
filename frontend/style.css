@@ -259,3 +259,16 @@ textarea[dir=rtl]{font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif;f
 @media (max-width:900px){.ms-grid{grid-template-columns:1fr}.board{grid-template-columns:1fr}}
 .ms-bar{height:10px;border-radius:6px;background:#e6eef4;overflow:hidden}.ms-bar i{display:block;height:100%;background:var(--grad);transition:width 1.2s linear}
 .tphone{display:flex;align-items:center;gap:6px;font-size:12px;margin:4px 0}.tphone input{flex:1;font-size:12px;padding:5px 8px}
+
+/* ---------- live mission map (vehicle on the road) ---------- */
+.ms-live{width:100%;height:min(62vh,540px);border-radius:14px;background:#e8f1f7}
+.lm-car-in{width:44px;height:44px;border-radius:50%;background:var(--grad);display:grid;place-items:center;border:3px solid #fff;
+  box-shadow:0 4px 14px rgba(0,52,112,.45);transition:transform .4s}
+.lm-leak{position:relative}.lm-leak svg{position:relative;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}
+.lm-pulse{position:absolute;left:50%;bottom:0;width:26px;height:26px;margin-left:-13px;margin-bottom:-13px;border-radius:50%;
+  background:rgba(214,48,49,.45);animation:ring 1.8s ease-out infinite}
+.lm-base span{display:grid;place-items:center;width:24px;height:24px;border-radius:7px;background:#003470;color:#fff;font:800 12px Montserrat,system-ui;
+  border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)}
+.lm-chip{background:#fff;border-radius:12px;padding:8px 12px;font:600 14px Montserrat,system-ui;color:#003161;box-shadow:0 4px 14px rgba(0,49,97,.2)}
+.lm-chip b{font-size:18px;font-weight:800}.lm-chip span{color:#5f7183;font-size:12px;font-weight:500}
+.lm-chip.ok{background:#14a38b;color:#fff}

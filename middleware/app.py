@@ -383,9 +383,10 @@ if FRONTEND.exists():
     @app.get("/")
     def index():
         # ?v=<last change> on style.css and app.js: a new version is a new address, never an old cached copy
-        v = str(int(max((FRONTEND / f).stat().st_mtime for f in ("style.css", "app.js"))))
+        v = str(int(max((FRONTEND / f).stat().st_mtime for f in ("style.css", "app.js", "livemap.js"))))
         html = (FRONTEND / "index.html").read_text(encoding="utf-8")
-        html = html.replace('/static/style.css"', f'/static/style.css?v={v}"').replace('/static/app.js"', f'/static/app.js?v={v}"')
+        for f in ("style.css", "app.js", "livemap.js"):
+            html = html.replace(f'/static/{f}"', f'/static/{f}?v={v}"')
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     @app.get("/tech/{wo_id}")

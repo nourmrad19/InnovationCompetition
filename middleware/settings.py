@@ -27,6 +27,8 @@ class Settings:
     public_url: str = field(default_factory=lambda: _env("PUBLIC_URL"))
     # Demo: seconds of a simulated drive to the leak when the technician presses "start" (0 = real phone GPS only)
     demo_drive_seconds: float = field(default_factory=lambda: float(_env("DEMO_DRIVE_SECONDS", "30")))
+    # Driving routes for the missions (OSRM; the public demo server needs no key - run your own in production)
+    routing_url: str = field(default_factory=lambda: _env("ROUTING_URL", "https://router.project-osrm.org"))
     # SMS to residents of a leak zone: console (log only) | msgsms (Huawei Cloud Message & SMS)
     resident_sms_mode: str = field(default_factory=lambda: _env("RESIDENT_SMS_MODE", "console"))
     msgsms_url: str = field(default_factory=lambda: _env(

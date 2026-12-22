@@ -613,7 +613,7 @@ const MS_ORDER = ["assigned", "en_route", "on_site", "done"];
 const EV = {assigned:"Équipe envoyée", link_sms:"Lien de mission au technicien", en_route:"Départ", on_site:"Arrivée sur place",
   done:"Mission terminée", residents_sms:"SMS aux habitants"};
 const km = (m) => m == null ? "-" : m >= 1000 ? num(m / 1000, 1) + " km" : int(m) + " m";
-let missionId = null, missionTimer = null, missionEvery = 0, gmapFrom = null, gmapAt = 0, smsAlert = null;
+let missionId = null, missionTimer = null, missionEvery = 0, live = null, smsAlert = null;
 
 function smsLine(sms, team) {
   if (!sms) return '<p class="small muted">-</p>';
@@ -666,8 +666,10 @@ async function openTeams(a) {
 
 // 2. follow the mission on Google Maps until the team is on site, then "mission done"
 async function openMission(id) {
-  missionId = id; gmapFrom = null; missionEvery = 0; $("ms-gmap").src = "about:blank";
+  missionId = id; missionEvery = 0;
   $("mission-modal").classList.remove("hidden");
+  if (live) live.destroy();
+  live = new LiveMission($("ms-live"));
   await loadMission();
   clearInterval(missionTimer); missionTimer = setInterval(loadMission, 5000);
 }
@@ -682,23 +684,14 @@ async function loadMission() {
     <div class="small">${MS[st]}${m.position ? " · dernière position GPS " + fmtTs(m.position.at) : " · en attente du GPS du technicien"}</div></div>
     <button class="ghost" id="ms-close">✕</button>`;
   $("ms-close").onclick = () => { $("mission-modal").classList.add("hidden"); missionId = null; clearInterval(missionTimer); };
-  // Google Maps: route from the team (GPS, else its base) to the leak; reload the frame only when the team moved > 40 m
-  const here = m.position ? [m.position.lat, m.position.lon] : [m.team.base_lat, m.team.base_lon];
-  const moved = !gmapFrom || (haversine(gmapFrom, here) > 40 && Date.now() - gmapAt > 10000);   // no flicker while driving
-  if (m.google.embed && moved && st !== "done") { $("ms-gmap").src = m.google.embed; gmapFrom = here; gmapAt = Date.now(); }
-  const every = st === "en_route" ? 1500 : 5000;
+  live.update(m);                      // the vehicle moves along the road, the road left to drive shrinks
+  const every = st === "en_route" ? 1000 : 5000;
   if (every !== missionEvery) { missionEvery = every; clearInterval(missionTimer); missionTimer = setInterval(loadMission, every); }
-  if (st === "done" && m.google.place && !$("ms-gmap").src.includes("q=")) $("ms-gmap").src = m.google.place;
   $("ms-gdir").href = m.google.directions || "#";
-  $("ms-maphint").textContent = m.position ? "Itinéraire depuis la position GPS de l'équipe" : "Itinéraire depuis la base de l'équipe";
+  $("ms-maphint").textContent = m.road?.source === "osrm" ? "Itinéraire routier (OpenStreetMap / OSRM)" : "Itinéraire le long du réseau";
   const lastSms = m.notices[0];
   $("ms-side").innerHTML = `
     <div class="steps">${MS_ORDER.map((s, i) => `<div class="${i < k ? "done" : i === k ? "on" : ""}">${MS[s]}</div>`).join("")}</div>
-    <div class="zks two">
-      <div class="zk"><b>${st === "done" ? "✓" : st === "on_site" ? "Sur place" : km(m.distance_m)}</b><span>${st === "done" ? "mission terminée" : "jusqu'à la fuite"}</span></div>
-      <div class="zk"><b>${st === "done" || st === "on_site" ? "-" : "≈ " + (m.eta_min ?? "-") + " min"}</b><span>arrivée estimée</span></div></div>
-    <div class="ms-bar"><i style="width:${st === "on_site" || st === "done" ? 100 : st === "en_route" && m.start_distance_m && m.distance_m != null
-      ? Math.max(0, Math.min(100, (1 - m.distance_m / m.start_distance_m) * 100)) : 0}%"></i></div>
     ${st === "assigned" ? '<div class="note">En attente : le technicien doit appuyer sur « Démarrer la mission » sur son téléphone.</div>' : ""}
     ${st === "on_site" ? '<div class="note ok">L\'équipe est sur place. Cliquez « Mission terminée » quand la réparation est faite.</div>' : ""}
     ${st !== "done" && st !== "on_site" ? `<div class="note">Arrivée détectée automatiquement à moins de ${m.arrive_m} m de la fuite.</div>` : ""}

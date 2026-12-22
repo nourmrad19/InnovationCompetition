@@ -168,7 +168,7 @@ class Field:
         base = (m["team"]["base_lat"], m["team"]["base_lon"])
         if demo:
             cache.set(f"mission:trail:{wo_id}", [])               # the simulated drive starts at the team's base
-        d0 = haversine_m(base, (m["leak"]["lat"], m["leak"]["lon"])) if m["leak"] else None
+        d0 = m["road"]["total_m"] if m["road"] else None
         cache.set(f"mission:d0:{wo_id}", d0)
         if st == "assigned":
             self.set_status(wo_id, "en_route", *base, note="départ (démonstration)" if demo else "départ")
@@ -177,10 +177,58 @@ class Field:
         return {"status": "en_route" if st == "assigned" else st, "mode": "demo" if demo else "gps",
                 "seconds": settings.demo_drive_seconds if demo else None}
 
-    def _points(self, wo_id: int, step_m: float = 20) -> list[tuple[float, float]]:
-        pts = [(p["lat"], p["lon"]) for p in self.route(wo_id, from_base=True)]
-        m = self.mission(wo_id)
-        pts.insert(0, (m["team"]["base_lat"], m["team"]["base_lon"]))
+    # ---------------- road from the team's base to the leak ----------------
+    def road(self, wo_id: int) -> dict | None:
+        """Driving route along the streets (OSRM, free, no key), kept for the whole mission; falls back to the
+        network pipes when the routing service cannot be reached. Shown as the line the vehicle follows."""
+        key = f"mission:road:{wo_id}"
+        r = cache.get(key)
+        if r:
+            return r
+        with session() as s:
+            w = s.get(WorkOrder, wo_id)
+            if not w:
+                raise KeyError(wo_id)
+            a = s.get(Alert, w.alert_id)
+            t = s.scalar(select(Team).where(Team.name == w.team))
+            target = self.leak_point(a) if a else None
+            base = (t.base_lat, t.base_lon) if t else (settings.map_lat, settings.map_lon)
+        if not target:
+            return None
+        pts, dur, src = None, None, "network"
+        if settings.routing_url.lower() not in ("off", "none", "0"):
+            try:
+                import httpx
+                u = (f"{settings.routing_url.rstrip('/')}/route/v1/driving/{base[1]},{base[0]};{target[2]},{target[1]}"
+                     "?overview=full&geometries=geojson")
+                j = httpx.get(u, timeout=6).json()
+                if j.get("code") == "Ok":
+                    pts = [[_f(lat), _f(lon)] for lon, lat in j["routes"][0]["geometry"]["coordinates"]]
+                    dur, src = float(j["routes"][0]["duration"]), "osrm"
+            except Exception as exc:
+                log.info("routing service unreachable (%s): road drawn along the network", exc)
+        if not pts:
+            pts = [[_f(base[0]), _f(base[1])], *[[p["lat"], p["lon"]] for p in self.route(wo_id, from_base=True)]]
+        if haversine_m(tuple(pts[-1]), target[1:]) > 5:          # the road ends at the street: walk to the leak
+            pts.append([target[1], target[2]])
+        cum = [0.0]
+        for a_, b_ in zip(pts, pts[1:]):
+            cum.append(cum[-1] + haversine_m(tuple(a_), tuple(b_)))
+        r = {"pts": pts, "cum": [round(c, 1) for c in cum], "total_m": round(cum[-1]), "duration_s": dur, "source": src}
+        cache.set(key, r)
+        return r
+
+    @staticmethod
+    def _along(road: dict, p: tuple[float, float]) -> tuple[int, float]:
+        """Index of the road vertex reached and metres left to the end of the road."""
+        pts, cum = road["pts"], road["cum"]
+        i = min(range(len(pts)), key=lambda k: haversine_m(tuple(pts[k]), p))
+        if i < len(pts) - 1 and haversine_m(p, tuple(pts[i + 1])) < haversine_m(tuple(pts[i]), tuple(pts[i + 1])):
+            i += 1                                               # already past vertex i
+        return i, haversine_m(p, tuple(pts[i])) + (cum[-1] - cum[i])
+
+    def _points(self, wo_id: int, step_m: float = 15) -> list[tuple[float, float]]:
+        pts = [tuple(p) for p in self.road(wo_id)["pts"]]
         out = []
         for a, b in zip(pts, pts[1:]):
             n = max(1, int(haversine_m(a, b) // step_m))
@@ -252,23 +300,27 @@ class Field:
         return w
 
     def route(self, wo_id: int, from_base: bool = False) -> list[dict]:
-        """Path along the network pipes from the team's base (or last position) to the leak: used by the demo
-        driver and drawn on the dashboard. Real teams follow the streets with Google Maps."""
-        m = self.mission(wo_id)
-        if not m["leak"]:
+        """Path along the network pipes from the team's base (or last position) to the leak: the fallback road
+        when the routing service is unreachable."""
+        with session() as s:
+            w = s.get(WorkOrder, wo_id)
+            if not w:
+                raise KeyError(wo_id)
+            a = s.get(Alert, w.alert_id)
+            t = s.scalar(select(Team).where(Team.name == w.team))
+            target = self.leak_point(a) if a else None
+            base = (t.base_lat, t.base_lon) if t else (settings.map_lat, settings.map_lon)
+        if not target:
             return []
+        pos = None if from_base else self._last_pos(wo_id)
+        here = (pos["lat"], pos["lon"]) if pos else base
         geo = self.svc._geo
-        here = (None if from_base else m["position"]) or {"lat": m["team"]["base_lat"], "lon": m["team"]["base_lon"]}
-        start = min(geo, key=lambda n: haversine_m((here["lat"], here["lon"]), geo[n]))
-        G = self.svc._graph() if hasattr(self.svc, "_graph") else None
-        if G is None:
-            G = nx.Graph()
-            for pid, p in self.svc._wn.links():
-                G.add_edge(p.start_node_name, p.end_node_name, length=float(getattr(p, "length", 1.0) or 1.0))
+        start = min(geo, key=lambda n: haversine_m(here, geo[n]))
+        G = self.svc._graph()
         try:
-            path = nx.shortest_path(G, start, m["leak"]["node"], weight="length")
+            path = nx.shortest_path(G, start, target[0], weight="length")
         except (nx.NetworkXNoPath, nx.NodeNotFound):
-            path = [start, m["leak"]["node"]]
+            path = [start, target[0]]
         return [{"lat": _f(geo[n][0]), "lon": _f(geo[n][1])} for n in path]
 
     def mission(self, wo_id: int) -> dict:
@@ -288,6 +340,15 @@ class Field:
         team = _row(t) if t else {"name": wd["team"], "base_lat": settings.map_lat, "base_lon": settings.map_lon}
         frm = (pos["lat"], pos["lon"]) if pos else (team["base_lat"], team["base_lon"])
         dist = haversine_m(frm, target[1:]) if target else None
+        road = self.road(wo_id) if target else None
+        idx, eta = 0, (round(dist / 1000 / SPEED_KMH * 60) if dist is not None else None)
+        if road:
+            idx, left = self._along(road, frm)
+            if wd["status"] in ("on_site", "done"):
+                idx, left = len(road["pts"]) - 1, 0
+            dist = left
+            eta = round((road["duration_s"] * left / max(road["total_m"], 1) if road["duration_s"]
+                         else left / 1000 / SPEED_KMH * 3600) / 60)
         dest = f"{target[1]},{target[2]}" if target else ""
         origin = f"{frm[0]},{frm[1]}"
         return {
@@ -295,7 +356,8 @@ class Field:
             "trail": cache.get(f"mission:trail:{wo_id}", [])[-120:],
             "leak": {"node": target[0], "lat": target[1], "lon": target[2]} if target else None,
             "distance_m": round(dist) if dist is not None else None,
-            "eta_min": round(dist / 1000 / SPEED_KMH * 60) if dist is not None else None,
+            "eta_min": eta,
+            "road": {"pts": road["pts"], "reached": idx, "total_m": road["total_m"], "source": road["source"]} if road else None,
             "arrive_m": ARRIVE_M, "events": ev, "notices": notices,
             "start_distance_m": cache.get(f"mission:d0:{wo_id}"),
             "link_sms": cache.get(f"mission:sms:{wo_id}"),
