@@ -225,13 +225,15 @@ async function loadAlerts() {
       <div class="actions">
         <button data-v="confirmed">Confirmer</button><button data-v="false_alarm">Fausse alerte</button>
         <button data-v="resolved">Résolue</button>
-        ${lead ? `<button data-iso="${esc(lead.node)}" class="primary">Isoler</button>` : ""}<button data-zone="1">Détails</button>
+        ${lead && ["open", "confirmed"].includes(a.status) ? `<button data-team="1" class="primary">Envoyer une équipe</button>` : ""}
+        ${lead ? `<button data-iso="${esc(lead.node)}">Isoler</button>` : ""}<button data-zone="1">Détails</button>
         <button data-ask="1">Expliquer</button></div>`;
     li.onclick = (e) => {
       const b = e.target.closest("button");
       if (b?.dataset.v) return post(`/api/alerts/${a.id}/feedback`, {verdict:b.dataset.v}).then(refresh);
       if (b?.dataset.iso) { drawCandidates(maps.sup, a); return showIsolation(b.dataset.iso); }
       if (b?.dataset.zone) return openZone(a.id);
+      if (b?.dataset.team) return openTeams(a);
       if (b?.dataset.ask) { openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
       selected = a.id; drawCandidates(maps.sup, a); clearIso(maps.sup); loadAlerts();
     };
@@ -333,19 +335,17 @@ async function loadWorkOrders() {
   $("k-wo").textContent = active;
   $("nav-wo").textContent = active; $("nav-wo").classList.toggle("hidden", !active);
   if (tab !== "wo") return;
-  for (const col of ["assigned", "on_site", "done"]) {
+  for (const col of ["assigned", "en_route", "on_site", "done"]) {
     const list = wos.filter(w => w.status === col);
     $("wo-" + col).innerHTML = list.length ? list.map(w => `<div class="woc ${w.alert?.priority || ""}">
       <div class="row"><b>OT n°${w.id}</b><span class="tag p-${w.alert?.priority}">${PRIO[w.alert?.priority] || ""}</span></div>
       <div class="small">${w.alert ? CLS[w.alert.cls] || w.alert.cls : ""} · alerte n°${w.alert_id}</div>
       <div class="small muted">${esc(w.team)} · ${fmtTs(w.created_at)}</div>
       <p class="small">${esc(w.instructions)}</p>
-      <div class="actions">${col === "assigned" ? `<button data-id="${w.id}" data-s="on_site">Sur place →</button>` : ""}
-        ${col !== "done" ? `<button data-id="${w.id}" data-s="done" class="primary">Terminé ✓</button>` : ""}</div></div>`).join("")
+      <div class="actions"><button data-follow="${w.id}" class="${col === "done" ? "" : "primary"}">${col === "done" ? "Voir la mission" : "Suivre la mission"}</button></div></div>`).join("")
       : '<p class="muted small">-</p>';
   }
-  document.querySelectorAll(".board button[data-s]").forEach(b => b.onclick = () =>
-    send("PATCH", `/api/workorders/${b.dataset.id}`, {status:b.dataset.s}).then(refresh));
+  document.querySelectorAll(".board button[data-follow]").forEach(b => b.onclick = () => openMission(+b.dataset.follow));
 }
 
 async function loadNotifications() {
@@ -443,6 +443,7 @@ $("alarm-close").onclick = () => { stopSiren(); $("alarm").classList.add("hidden
 function onLiveEvent(ev) {
   if (ev.type === "alert" && ev.siren) showAlarm(ev);
   else if (ev.type === "alert") refresh();
+  if (ev.type === "mission") { refresh(); if (missionId === ev.work_order_id) loadMission(); }
 }
 
 let lastSeq = null, streamOk = false, knownAlerts = null, alarmed = new Set();
@@ -465,7 +466,8 @@ function connectStream() {
     if (lastSeq == null || last < lastSeq) lastSeq = last;        // first connection, or the API restarted
     streamOk = true;
   });
-  es.addEventListener("alert", e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
+  for (const k of ["alert", "mission", "residents_sms"])
+    es.addEventListener(k, e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
   es.onerror = () => { es.close(); streamOk = false; setTimeout(connectStream, 3000); };
 }
 async function pollEvents() {         // fallback when the browser or a proxy blocks SSE
@@ -563,8 +565,9 @@ async function openZone(id) {
 
     <div class="zactions">
       ${a.status === "open" ? '<button data-za="confirm">Confirmer la fuite</button><button data-za="false">Fausse alerte</button>' : ""}
-      ${c.isolation ? '<button data-za="valves" class="primary">Préparer la manœuvre des vannes</button>' : ""}
-      <button data-za="wo">Créer un ordre de travail</button>
+      ${c.isolation ? '<button data-za="valves">Préparer la manœuvre des vannes</button>' : ""}
+      ${c.leak.node && ["open", "confirmed"].includes(a.status) ? '<button data-za="team" class="primary">Envoyer une équipe</button>' : ""}
+      ${c.isolation ? '<button data-za="sms">Prévenir les habitants (SMS)</button>' : ""}
       <button data-za="ask">Expliquer (assistant)</button>
       <button data-za="map">Voir sur la carte</button>
     </div>`;
@@ -592,7 +595,8 @@ async function openZone(id) {
     const k = b.dataset.za;
     if (k === "confirm") await post(`/api/alerts/${a.id}/feedback`, {verdict:"confirmed"});
     if (k === "false") await post(`/api/alerts/${a.id}/feedback`, {verdict:"false_alarm"});
-    if (k === "wo") { const w = await post("/api/workorders", {alert_id:a.id}); b.textContent = `Ordre de travail n°${w.id} créé ✓`; b.disabled = true; refresh(); return; }
+    if (k === "team") { closeZone(); return openTeams(a); }
+    if (k === "sms") { closeZone(); return openSms(a.id); }
     if (k === "valves") { closeZone(); go("valves"); $("v-alert").value = a.id; return lead && pickNode(lead.node); }
     if (k === "ask") { closeZone(); openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
     if (k === "map") { closeZone(); go("sup"); return lead && setTimeout(() => maps.sup.map.setView(pos[lead.node], 16), 60); }
@@ -601,7 +605,165 @@ async function openZone(id) {
 }
 function closeZone() { $("zone").classList.add("hidden"); zoneId = null; }
 $("zone").onclick = (e) => { if (e.target.id === "zone") closeZone(); };
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); stopSiren(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); stopSiren(); closeModals(); } });
+
+// ---------------------------------------------------------------- field: team, mission, residents SMS
+const MS = {assigned:"Assignée", en_route:"En route", on_site:"Sur place", done:"Terminée"};
+const MS_ORDER = ["assigned", "en_route", "on_site", "done"];
+const EV = {assigned:"Équipe envoyée", en_route:"Départ (GPS reçu)", on_site:"Arrivée sur place", done:"Mission terminée",
+  residents_sms:"SMS aux habitants"};
+const km = (m) => m == null ? "-" : m >= 1000 ? num(m / 1000, 1) + " km" : int(m) + " m";
+let missionId = null, missionTimer = null, gmapFrom = null, smsAlert = null;
+
+function closeModals() {
+  ["team-modal", "mission-modal", "sms-modal"].forEach(id => $(id).classList.add("hidden"));
+  missionId = null; clearInterval(missionTimer);
+}
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => { $(b.dataset.close).classList.add("hidden");
+  if (b.dataset.close === "mission-modal") { missionId = null; clearInterval(missionTimer); } });
+["team-modal", "mission-modal", "sms-modal"].forEach(id => $(id).addEventListener("click", e => {
+  if (e.target.id === id) { $(id).classList.add("hidden"); if (id === "mission-modal") { missionId = null; clearInterval(missionTimer); } } }));
+
+// 1. choose the team
+async function openTeams(a) {
+  const lead = (a.details.candidates || [])[0];
+  $("tm-kicker").textContent = `Alerte n°${a.id} · ${CLS[a.cls] || a.cls} · nœud ${lead?.node || "-"}`;
+  $("team-modal").classList.remove("hidden");
+  $("tm-body").innerHTML = '<p class="muted">Chargement des équipes…</p>';
+  const teams = await get(`/api/teams?alert_id=${a.id}`);
+  $("tm-body").innerHTML = `<p class="small muted">Les équipes libres sont classées de la plus proche à la plus éloignée de la fuite.</p>
+    <div class="teams">${teams.map((t, i) => `<div class="team ${t.busy ? "busy" : ""}">
+      <div class="row"><b>${esc(t.name)}</b>${t.busy ? `<span class="tag s-open">En mission (OT n°${t.work_order_id} · ${MS[t.mission_status]})</span>`
+        : i === 0 ? '<span class="tag s-resolved">Disponible · la plus proche</span>' : '<span class="tag s-resolved">Disponible</span>'}</div>
+      <div class="small">${esc(t.leader || "-")}${t.phone ? " · " + esc(t.phone) : ""} · ${esc(t.vehicle || "")}</div>
+      <div class="small muted">Base : ${esc(t.base_label || "-")}</div>
+      <div class="tdist"><b>${km(t.distance_m)}</b><span>≈ ${t.eta_min ?? "-"} min</span></div>
+      <button data-team-id="${t.id}" class="${t.busy ? "" : "primary"}" ${t.busy ? "disabled" : ""}>Envoyer cette équipe</button></div>`).join("")}</div>`;
+  $("tm-body").querySelectorAll("button[data-team-id]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Envoi…";
+    const wo = await post("/api/missions", {alert_id:a.id, team_id:+b.dataset.teamId});
+    $("team-modal").classList.add("hidden");
+    refresh();
+    openMission(wo.id);
+  });
+}
+
+// 2. follow the mission on Google Maps until the team is on site, then "mission done"
+async function openMission(id) {
+  missionId = id; gmapFrom = null; $("ms-gmap").src = "about:blank";
+  $("mission-modal").classList.remove("hidden");
+  await loadMission();
+  clearInterval(missionTimer); missionTimer = setInterval(loadMission, 5000);
+}
+
+async function loadMission() {
+  if (!missionId) return;
+  const m = await get(`/api/missions/${missionId}`);
+  const w = m.work_order, st = w.status, k = MS_ORDER.indexOf(st), a = m.alert;
+  $("ms-head").className = "zone-head " + (st === "done" ? "ok" : a?.priority || "");
+  $("ms-head").innerHTML = `<svg class="ic big"><use href="#i-wrench"/></svg><div><div class="z-kicker">Ordre de travail n°${w.id} · alerte n°${w.alert_id}
+    · ${CLS[a?.cls] || ""}</div><h2>${esc(m.team.name)} → nœud ${esc(m.leak?.node || "-")}</h2>
+    <div class="small">${MS[st]}${m.position ? " · dernière position GPS " + fmtTs(m.position.at) : " · en attente du GPS du technicien"}</div></div>
+    <button class="ghost" id="ms-close">✕</button>`;
+  $("ms-close").onclick = () => { $("mission-modal").classList.add("hidden"); missionId = null; clearInterval(missionTimer); };
+  // Google Maps: route from the team (GPS, else its base) to the leak; reload the frame only when the team moved > 40 m
+  const here = m.position ? [m.position.lat, m.position.lon] : [m.team.base_lat, m.team.base_lon];
+  const moved = !gmapFrom || haversine(gmapFrom, here) > 40;
+  if (m.google.embed && moved && st !== "done") { $("ms-gmap").src = m.google.embed; gmapFrom = here; }
+  if (st === "done" && m.google.place && !$("ms-gmap").src.includes("q=")) $("ms-gmap").src = m.google.place;
+  $("ms-gdir").href = m.google.directions || "#";
+  $("ms-maphint").textContent = m.position ? "Itinéraire depuis la position GPS de l'équipe" : "Itinéraire depuis la base de l'équipe";
+  const techUrl = location.origin + m.tech_url;
+  const lastSms = m.notices[0];
+  $("ms-side").innerHTML = `
+    <div class="steps">${MS_ORDER.map((s, i) => `<div class="${i < k ? "done" : i === k ? "on" : ""}">${MS[s]}</div>`).join("")}</div>
+    <div class="zks two">
+      <div class="zk"><b>${st === "done" ? "✓" : km(m.distance_m)}</b><span>${st === "done" ? "mission terminée" : "jusqu'à la fuite"}</span></div>
+      <div class="zk"><b>${st === "done" || st === "on_site" ? "-" : "≈ " + (m.eta_min ?? "-") + " min"}</b><span>arrivée estimée</span></div></div>
+    ${st === "on_site" ? '<div class="note ok">L\'équipe est sur place. Cliquez « Mission terminée » quand la réparation est faite.</div>' : ""}
+    ${st !== "done" && st !== "on_site" ? `<div class="note">Arrivée détectée automatiquement à moins de ${m.arrive_m} m de la fuite.</div>` : ""}
+    <div class="ms-actions">
+      ${st === "on_site" ? '<button class="primary big" data-ms="done">✔ Mission terminée</button>' : ""}
+      ${["assigned", "en_route"].includes(st) ? '<button data-ms="on_site">Marquer l\'équipe sur place</button>' : ""}
+      ${st !== "done" ? `<button data-ms="sms">${lastSms ? "Renvoyer un SMS aux habitants" : "Prévenir les habitants (SMS)"}</button>` : ""}
+    </div>
+    ${lastSms ? `<div class="note">SMS envoyé à ${lastSms.recipients} habitant(s) le ${fmtTs(lastSms.sent_at)} (${lastSms.channel === "msgsms" ? "Huawei Message & SMS" : "mode local"}).</div>` : ""}
+    <h3>Lien pour le téléphone du technicien</h3>
+    <div class="link"><input readonly value="${esc(techUrl)}"><button data-ms="copy">Copier</button><a href="${esc(techUrl)}" target="_blank" rel="noopener">Ouvrir</a></div>
+    <p class="small muted">Le technicien ouvre ce lien : son GPS est suivi ici et il navigue avec Google Maps.</p>
+    <h3>Équipe</h3>
+    <p class="small">${esc(m.team.leader || "-")}${m.team.phone ? ` · <a href="tel:${esc(m.team.phone)}">${esc(m.team.phone)}</a>` : ""} · ${esc(m.team.vehicle || "")}</p>
+    <h3>Historique</h3>
+    <ul class="plain small timeline">${m.events.map(e => `<li><b>${fmtTs(e.at).slice(11)}</b> ${EV[e.kind] || e.kind}${e.note ? " · " + esc(e.note) : ""}</li>`).join("")}</ul>`;
+  $("ms-side").querySelectorAll("button[data-ms]").forEach(b => b.onclick = async () => {
+    const v = b.dataset.ms;
+    if (v === "copy") { navigator.clipboard?.writeText(techUrl); b.textContent = "Copié ✓"; return; }
+    if (v === "sms") return openSms(w.alert_id, w.id);
+    if (v === "done" && !confirm("Confirmer que la fuite est réparée et que la mission est terminée ?")) return;
+    await post(`/api/missions/${w.id}/operator-status`, {status:v});
+    refresh(); loadMission();
+  });
+}
+function haversine(a, b) {
+  const r = Math.PI / 180, dLa = (b[0] - a[0]) * r, dLo = (b[1] - a[1]) * r;
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLo / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+
+// 3. SMS to the residents of the zone (Arabic / English)
+const segs = (t) => { const uni = /[^\x00-\x7F]/.test(t); const n = t.length, one = uni ? 70 : 160, part = uni ? 67 : 153;
+  return n <= one ? 1 : Math.ceil(n / part); };
+
+async function openSms(alertId, woId = null, hours = 4, start = null) {
+  smsAlert = {alertId, woId};
+  $("sms-modal").classList.remove("hidden");
+  $("sm-body").innerHTML = '<p class="muted">Calcul de la zone…</p>';
+  const d = await get(`/api/alerts/${alertId}/residents?hours=${hours}${start ? "&start=" + encodeURIComponent(start) : ""}`);
+  $("sm-kicker").textContent = `Alerte n°${alertId} · ${CLS[d.alert.cls] || d.alert.cls}`;
+  const none = !d.registered_total;
+  $("sm-body").innerHTML = `
+    <div class="zks">
+      <div class="zk"><b>${d.nodes.length}</b><span>nœud(s) dans la zone coupée</span></div>
+      <div class="zk red"><b>${d.residents}</b><span>habitant(s) à prévenir</span></div>
+      <div class="zk"><b>${d.by_lang.ar} / ${d.by_lang.en} / ${d.by_lang.both}</b><span>arabe / anglais / les deux</span></div>
+      <div class="zk"><b>${num(d.isolation?.demand_cut_m3h ?? 0, 1)}</b><span>m³/h coupés pendant les travaux</span></div></div>
+    ${none ? `<div class="note warn">Aucun abonné enregistré. Importez le fichier clients du distributeur (CSV : <code>noeud,telephone,langue,nom</code>,
+      langue = ar, en ou both), ou créez des abonnés fictifs pour la démonstration.
+      <div class="actions"><button data-sm="import" class="primary">Importer un fichier CSV</button><button data-sm="demo">Créer des abonnés de démonstration</button></div></div>` : ""}
+    ${d.demo_residents ? `<div class="note">${d.demo_residents} abonné(s) de démonstration dans la zone : ils sont comptés mais ne reçoivent jamais de vrai SMS.</div>` : ""}
+    <div class="sm-params"><label class="fld">Début de la coupure<input id="sm-start" value="${esc(d.start)}"></label>
+      <label class="fld">Durée (heures)<input id="sm-hours" type="number" min="0.5" step="0.5" value="${d.hours}"></label>
+      <button data-sm="regen">Mettre à jour le texte</button></div>
+    <label class="fld">Message en arabe <span id="sm-c-ar" class="muted"></span><textarea id="sm-ar" dir="rtl" rows="5">${esc(d.text_ar)}</textarea></label>
+    <label class="fld">Message en anglais <span id="sm-c-en" class="muted"></span><textarea id="sm-en" rows="5">${esc(d.text_en)}</textarea></label>
+    <div class="zactions"><span class="muted small" id="sm-res"></span>
+      <button data-sm="send" class="primary" ${d.residents ? "" : "disabled"}>Envoyer le SMS à ${d.residents} habitant(s)</button></div>`;
+  const count = () => { $("sm-c-ar").textContent = `· ${$("sm-ar").value.length} caractères, ${segs($("sm-ar").value)} SMS`;
+    $("sm-c-en").textContent = `· ${$("sm-en").value.length} caractères, ${segs($("sm-en").value)} SMS`; };
+  $("sm-ar").oninput = $("sm-en").oninput = count; count();
+  $("sm-body").querySelectorAll("button[data-sm]").forEach(b => b.onclick = async () => {
+    const v = b.dataset.sm;
+    if (v === "regen") return openSms(alertId, woId, +$("sm-hours").value || 4, $("sm-start").value);
+    if (v === "demo") { await post("/api/residents/demo", {}); return openSms(alertId, woId); }
+    if (v === "import") return $("res-file").click();
+    if (v === "send") {
+      if (!confirm(`Envoyer ce SMS à ${d.residents} habitant(s) de la zone ?`)) return;
+      b.disabled = true; b.textContent = "Envoi…";
+      const r = await post(`/api/alerts/${alertId}/residents/notify`, {text_ar:$("sm-ar").value, text_en:$("sm-en").value, work_order_id:woId});
+      $("sm-res").textContent = `${r.sent} SMS envoyé(s)` + (r.demo_skipped ? `, ${r.demo_skipped} abonné(s) de démo non envoyés` : "")
+        + ` · ${r.channel === "msgsms" ? "Huawei Message & SMS" : "mode local : messages écrits dans le journal du serveur"}`;
+      b.textContent = "Envoyé ✓";
+      if (missionId) loadMission();
+    }
+  });
+}
+$("res-file").onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = await post("/api/residents/import", {csv:await f.text()});
+  alert(`${r.imported} abonné(s) importé(s), ${r.rejected} ligne(s) refusée(s).`);
+  e.target.value = "";
+  if (smsAlert) openSms(smsAlert.alertId, smsAlert.woId);
+};
 
 // ---------------------------------------------------------------- refresh loop
 async function refresh() {

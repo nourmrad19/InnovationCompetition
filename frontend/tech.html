@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#003470">
+<title>SABIL - mission terrain</title>
+<link rel="icon" href="/static/img/favicon.png">
+<style>
+:root{--navy:#003161;--deep:#003470;--blue:#0186d0;--cyan:#02c3cb;--grad:linear-gradient(135deg,#003470,#0186d0 55%,#02c3cb);
+  --crit:#d63031;--ok:#14a38b;--muted:#5f7183;--line:#e1eaf1}
+*{box-sizing:border-box}body{margin:0;font:16px/1.45 Montserrat,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f2f7fb;color:#0f2740}
+header{background:var(--grad);color:#fff;padding:14px 16px 18px;display:flex;align-items:center;gap:12px}
+header img{height:42px;background:#fff;border-radius:10px;padding:3px}
+header b{font-size:18px;display:block}header span{font-size:13px;opacity:.9}
+main{padding:14px;display:flex;flex-direction:column;gap:12px;max-width:560px;margin:auto}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px}
+.big{font-size:30px;font-weight:800;color:var(--navy)}.muted{color:var(--muted);font-size:13px}
+.steps{display:flex;gap:6px}.steps div{flex:1;text-align:center;font-size:12px;font-weight:700;color:var(--muted);padding:8px 2px;border-radius:10px;background:#eef3f7}
+.steps div.on{background:var(--grad);color:#fff}.steps div.done{background:#e0f6f1;color:var(--ok)}
+button,a.btn{display:block;width:100%;border:none;border-radius:14px;padding:16px;font:700 17px inherit;text-align:center;text-decoration:none;cursor:pointer}
+.primary{background:var(--grad);color:#fff}.ghost{background:#fff;color:var(--deep);border:2px solid var(--line)!important}
+.done{background:var(--ok);color:#fff}.danger{background:var(--crit);color:#fff}
+button:disabled{opacity:.45}
+iframe{width:100%;height:230px;border:0;border-radius:12px}
+.gps{display:flex;align-items:center;gap:8px;font-size:13px}.dot{width:10px;height:10px;border-radius:50%;background:#bbb}.dot.on{background:var(--ok);animation:p 1.2s infinite}
+@keyframes p{50%{opacity:.3}}
+.warn{background:#fff4e5;border:1px solid #f5c98a;color:#8a4b00;border-radius:12px;padding:10px;font-size:13px}
+</style>
+</head>
+<body>
+<header><img src="/static/img/sabil-mark.png" alt=""><div><b>Mission SABIL</b><span id="h-sub">chargement…</span></div></header>
+<main>
+  <div class="card">
+    <div class="muted">Distance jusqu'à la fuite</div>
+    <div class="big" id="dist">-</div>
+    <div class="muted" id="eta"></div>
+  </div>
+  <div class="steps"><div data-s="assigned">Assignée</div><div data-s="en_route">En route</div><div data-s="on_site">Sur place</div><div data-s="done">Terminée</div></div>
+  <div id="secure" class="warn" hidden>Le GPS du navigateur ne marche qu'en HTTPS. Ouvrez le lien https de la mission (serveur sur Huawei Cloud).</div>
+  <button id="gps" class="primary">📍 Démarrer le suivi GPS</button>
+  <div class="gps"><span id="gps-dot" class="dot"></span><span id="gps-txt">Position non envoyée</span></div>
+  <a id="nav" class="btn ghost" target="_blank" rel="noopener">🧭 Naviguer avec Google Maps</a>
+  <iframe id="map" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Lieu de la fuite"></iframe>
+  <div class="card"><b>Consignes</b><p id="instr" class="muted"></p></div>
+  <button id="onsite" class="ghost">Je suis sur place</button>
+  <button id="finish" class="done" disabled>✔ Mission terminée</button>
+  <p class="muted" style="text-align:center">Gardez cette page ouverte pendant le trajet.</p>
+</main>
+<script>
+const id = location.pathname.split("/").pop(), tok = new URLSearchParams(location.search).get("t") || "";
+const CLS = {burst:"Casse", growing_leak:"Fuite qui s'aggrave", background_leak:"Fuite de fond", unusual_consumption:"Consommation inhabituelle",
+  operational_change:"Manœuvre vanne / pompe", sensor_fault:"Panne de capteur"};
+const ORDER = ["assigned", "en_route", "on_site", "done"];
+const $ = (x) => document.getElementById(x);
+let watch = null, lastSent = 0, status = "assigned";
+
+async function load() {
+  const m = await (await fetch(`/api/missions/${id}`)).json();
+  status = m.work_order.status;
+  $("h-sub").textContent = `${m.team.name} · ${CLS[m.alert?.cls] || ""} · nœud ${m.leak?.node || "-"}`;
+  $("dist").textContent = m.distance_m == null ? "-" : m.distance_m >= 1000 ? (m.distance_m / 1000).toFixed(1) + " km" : m.distance_m + " m";
+  $("eta").textContent = m.eta_min != null && status !== "done" ? `≈ ${m.eta_min} min en voiture` : "";
+  $("instr").textContent = m.work_order.instructions;
+  if (m.google.navigate) $("nav").href = m.google.navigate;
+  if (m.google.place && !$("map").src) $("map").src = m.google.place;
+  const k = ORDER.indexOf(status);
+  document.querySelectorAll(".steps div").forEach((d, i) => d.className = i < k ? "done" : i === k ? "on" : "");
+  $("finish").disabled = status !== "on_site";
+  $("onsite").disabled = !["assigned", "en_route"].includes(status);
+  if (status === "done") { $("gps").disabled = true; stop(); $("finish").textContent = "Mission terminée ✓"; }
+}
+
+async function post(path, body) {
+  const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...body, t:tok})});
+  if (r.status === 403) { alert("Lien de mission invalide. Demandez un nouveau lien au centre de supervision."); throw 0; }
+  return r.json();
+}
+
+function stop() { if (watch != null) navigator.geolocation.clearWatch(watch); watch = null; $("gps-dot").className = "dot"; }
+
+$("gps").onclick = () => {
+  if (!window.isSecureContext || !navigator.geolocation) { $("secure").hidden = false; return; }
+  if (watch != null) { stop(); $("gps").textContent = "📍 Démarrer le suivi GPS"; return; }
+  watch = navigator.geolocation.watchPosition(async p => {
+    if (Date.now() - lastSent < 5000) return;          // one position every 5 s is enough
+    lastSent = Date.now();
+    const r = await post(`/api/missions/${id}/position`, {lat:p.coords.latitude, lon:p.coords.longitude, accuracy:p.coords.accuracy});
+    $("gps-dot").className = "dot on";
+    $("gps-txt").textContent = `Position envoyée à ${new Date().toLocaleTimeString("fr-FR")} (±${Math.round(p.coords.accuracy)} m)`;
+    if (r.status !== status) load(); else $("dist").textContent = r.distance_m >= 1000 ? (r.distance_m / 1000).toFixed(1) + " km" : r.distance_m + " m";
+  }, e => { $("gps-txt").textContent = "GPS indisponible : " + e.message; }, {enableHighAccuracy:true, maximumAge:5000, timeout:20000});
+  $("gps").textContent = "⏸ Arrêter le suivi GPS";
+};
+$("onsite").onclick = async () => { await post(`/api/missions/${id}/status`, {status:"on_site"}); load(); };
+$("finish").onclick = async () => {
+  if (!confirm("Confirmer que la fuite est réparée et la mission terminée ?")) return;
+  await post(`/api/missions/${id}/status`, {status:"done"}); load();
+};
+load(); setInterval(load, 15000);
+</script>
+</body>
+</html>

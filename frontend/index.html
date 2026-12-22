@@ -124,6 +124,7 @@
       <h2>Ordres de travail</h2>
       <div class="board">
         <div class="col"><h3>Assigné</h3><div id="wo-assigned"></div></div>
+        <div class="col"><h3>En route</h3><div id="wo-en_route"></div></div>
         <div class="col"><h3>Sur place</h3><div id="wo-on_site"></div></div>
         <div class="col"><h3>Terminé</h3><div id="wo-done"></div></div>
       </div>
@@ -166,6 +167,37 @@
     <div class="zone-body" id="z-body"></div>
   </div>
 </div>
+
+<!-- Choisir l'équipe -->
+<div id="team-modal" class="zone-wrap hidden">
+  <div class="zone narrow">
+    <div class="zone-head"><svg class="ic big"><use href="#i-wrench"/></svg><div><div class="z-kicker" id="tm-kicker"></div>
+      <h2>Choisir l'équipe qui intervient</h2></div><button class="ghost" data-close="team-modal">✕</button></div>
+    <div class="zone-body" id="tm-body"></div>
+  </div>
+</div>
+
+<!-- Suivi de mission -->
+<div id="mission-modal" class="zone-wrap hidden">
+  <div class="zone">
+    <div class="zone-head" id="ms-head"></div>
+    <div class="zone-body"><div class="ms-grid">
+      <div class="ms-map"><iframe id="ms-gmap" title="Itinéraire Google Maps" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+        <div class="row small"><span class="muted" id="ms-maphint"></span><a id="ms-gdir" target="_blank" rel="noopener">Ouvrir l'itinéraire dans Google Maps ↗</a></div></div>
+      <div class="ms-side" id="ms-side"></div>
+    </div></div>
+  </div>
+</div>
+
+<!-- SMS aux habitants -->
+<div id="sms-modal" class="zone-wrap hidden">
+  <div class="zone narrow">
+    <div class="zone-head"><svg class="ic big"><use href="#i-bell"/></svg><div><div class="z-kicker" id="sm-kicker"></div>
+      <h2>Prévenir les habitants de la zone par SMS</h2></div><button class="ghost" data-close="sms-modal">✕</button></div>
+    <div class="zone-body" id="sm-body"></div>
+  </div>
+</div>
+<input type="file" id="res-file" accept=".csv,text/csv" hidden>
 
 <!-- Page d'une station -->
 <aside id="drawer" class="drawer hidden">

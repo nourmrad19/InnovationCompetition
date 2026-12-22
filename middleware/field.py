@@ -1,0 +1,356 @@
+"""Field work: send a team to a leak, follow it to the site, and warn the residents of the zone by SMS.
+
+- Teams live in the database (RDS on Huawei Cloud); three are created at first start, edit them with
+  POST /api/teams.
+- The technician opens /tech/<work order>?t=<token> on the phone: it sends GPS positions, opens Google Maps
+  navigation, and has "on site" / "mission done" buttons. Positions go to the cache (DCS for Redis).
+- Residents come from the utility's customer file (POST /api/residents/import, one line per address:
+  node,phone,lang,name). The SMS goes out through Huawei Cloud Message & SMS (MSGSMS) when RESIDENT_SMS_MODE=msgsms,
+  otherwise it is only logged. Fictional demo residents are never sent for real.
+"""
+from __future__ import annotations
+
+import base64
+import csv
+import hashlib
+import io
+import logging
+import math
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import networkx as nx
+from sqlalchemy import func, select
+
+from middleware import events
+from middleware.cache import cache
+from middleware.db import (Alert, MissionEvent, Resident, ResidentNotice, Team, WorkOrder, as_dict, session,
+                           utcnow)
+from middleware.settings import settings
+
+log = logging.getLogger("aqualeak.field")
+
+ARRIVE_M = 60            # the team is "on site" within 60 m of the leak
+SPEED_KMH = 30           # urban driving speed for the arrival estimate
+TRAIL = 400              # positions kept per mission
+LEAKS = ("burst", "growing_leak", "background_leak")
+
+
+def haversine_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+    la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6_371_000 * math.asin(math.sqrt(h))
+
+
+def _f(x) -> float:
+    return round(float(x), 6)
+
+
+def _row(x) -> dict:
+    return as_dict(x)
+
+
+class Field:
+    def __init__(self, svc):
+        self.svc = svc
+
+    # ---------------- teams ----------------
+    def seed_teams(self) -> None:
+        with session() as s:
+            if s.scalar(select(func.count(Team.id))):
+                return
+            wn, geo = self.svc._wn, self.svc._geo
+            bases = [*wn.reservoir_name_list, *wn.tank_name_list][:3] or [wn.junction_name_list[0]]
+            labels = {"R": "Station de pompage", "T": "Réservoir"}
+            for i, (b, letter) in enumerate(zip(bases, "ABC")):
+                s.add(Team(name=f"Équipe {letter}", leader=f"Chef d'équipe {letter}", phone="",
+                           vehicle=f"Camion d'intervention 0{i + 1}", base_lat=_f(geo[b][0]), base_lon=_f(geo[b][1]),
+                           base_label=f"{labels.get(b[0], 'Dépôt')} {b}"))
+            s.commit()
+
+    def upsert_team(self, d: dict) -> dict:
+        with session() as s:
+            t = s.get(Team, d["id"]) if d.get("id") else s.scalar(select(Team).where(Team.name == d["name"]))
+            if t is None:
+                t = Team(name=d["name"], base_lat=d.get("base_lat", settings.map_lat),
+                         base_lon=d.get("base_lon", settings.map_lon))
+                s.add(t)
+            for k in ("name", "leader", "phone", "vehicle", "base_lat", "base_lon", "base_label"):
+                if d.get(k) is not None:
+                    setattr(t, k, d[k])
+            s.commit()
+            return _row(t)
+
+    def leak_point(self, alert: Alert | dict) -> tuple[str, float, float] | None:
+        d = alert["details"] if isinstance(alert, dict) else alert.details
+        cands = d.get("candidates") or []
+        node = cands[0]["node"] if cands else (str(d["faulty_sensor"]) if d.get("faulty_sensor") else None)
+        if not node or node not in self.svc._geo:
+            return None
+        return node, _f(self.svc._geo[node][0]), _f(self.svc._geo[node][1])
+
+    def teams(self, alert_id: int | None = None) -> list[dict]:
+        self.seed_teams()
+        with session() as s:
+            target = None
+            if alert_id:
+                a = s.get(Alert, alert_id)
+                target = self.leak_point(a) if a else None
+            active = {}
+            for w in s.scalars(select(WorkOrder).where(WorkOrder.status != "done")):
+                active.setdefault(w.team, w)
+            out = []
+            for t in s.scalars(select(Team).order_by(Team.name)):
+                w = active.get(t.name)
+                here = self._last_pos(w.id) if w else None
+                at = (here["lat"], here["lon"]) if here else (t.base_lat, t.base_lon)
+                dist = haversine_m(at, target[1:]) if target else None
+                out.append({**_row(t), "busy": w is not None, "work_order_id": w.id if w else None,
+                            "mission_status": w.status if w else None,
+                            "distance_m": round(dist) if dist is not None else None,
+                            "eta_min": round(dist / 1000 / SPEED_KMH * 60) if dist is not None else None})
+            out.sort(key=lambda x: (x["busy"], x["distance_m"] if x["distance_m"] is not None else 1e12))
+            return out
+
+    # ---------------- missions ----------------
+    def dispatch(self, alert_id: int, team_id: int) -> dict:
+        self.seed_teams()
+        with session() as s:
+            t = s.get(Team, team_id)
+            if not t:
+                raise KeyError(f"team {team_id}")
+            name = t.name
+        wo = self.svc.create_work_order(alert_id, team=name)
+        token = secrets.token_urlsafe(12)
+        cache.set(f"mission:token:{wo['id']}", token)
+        self._event(wo["id"], "assigned", note=f"{name} envoyée")
+        events.publish("mission", {"work_order_id": wo["id"], "status": "assigned", "team": name, "alert_id": alert_id})
+        return {**wo, "token": token, "tech_url": f"/tech/{wo['id']}?t={token}"}
+
+    def _event(self, wo_id: int, kind: str, lat=None, lon=None, note: str = "") -> None:
+        with session() as s:
+            s.add(MissionEvent(work_order_id=wo_id, kind=kind, lat=lat, lon=lon, note=note[:500]))
+            s.commit()
+
+    def _last_pos(self, wo_id: int) -> dict | None:
+        trail = cache.get(f"mission:trail:{wo_id}", [])
+        return trail[-1] if trail else None
+
+    def check_token(self, wo_id: int, token: str | None) -> bool:
+        good = cache.get(f"mission:token:{wo_id}")
+        return bool(good) and secrets.compare_digest(str(good), str(token or ""))
+
+    def token(self, wo_id: int) -> str:
+        """Operators can (re)open the technician link from the dashboard."""
+        tok = cache.get(f"mission:token:{wo_id}")
+        if not tok:
+            tok = secrets.token_urlsafe(12)
+            cache.set(f"mission:token:{wo_id}", tok)
+        return tok
+
+    def position(self, wo_id: int, lat: float, lon: float, accuracy: float | None = None) -> dict:
+        with session() as s:
+            w = s.get(WorkOrder, wo_id)
+            if not w:
+                raise KeyError(wo_id)
+            a = s.get(Alert, w.alert_id)
+            status = w.status
+        trail = cache.get(f"mission:trail:{wo_id}", [])
+        p = {"lat": _f(lat), "lon": _f(lon), "acc": accuracy,
+             "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")}
+        trail.append(p)
+        cache.set(f"mission:trail:{wo_id}", trail[-TRAIL:])
+        target = self.leak_point(a) if a else None
+        dist = haversine_m((lat, lon), target[1:]) if target else None
+        if status == "assigned":
+            self.set_status(wo_id, "en_route", lat, lon)
+            status = "en_route"
+        if dist is not None and dist <= ARRIVE_M and status in ("assigned", "en_route"):
+            self.set_status(wo_id, "on_site", lat, lon, note=f"arrivée détectée à {round(dist)} m de la fuite")
+            status = "on_site"
+        return {"status": status, "distance_m": round(dist) if dist is not None else None}
+
+    def set_status(self, wo_id: int, status: str, lat=None, lon=None, note: str = "") -> dict:
+        w = self.svc.update_work_order(wo_id, status)
+        self._event(wo_id, status, lat, lon, note)
+        events.publish("mission", {"work_order_id": wo_id, "status": status, "team": w["team"], "alert_id": w["alert_id"]})
+        return w
+
+    def route(self, wo_id: int) -> list[dict]:
+        """Path along the network pipes from the team's base (or last position) to the leak: used by the demo
+        driver and drawn on the dashboard. Real teams follow the streets with Google Maps."""
+        m = self.mission(wo_id)
+        if not m["leak"]:
+            return []
+        geo = self.svc._geo
+        here = m["position"] or {"lat": m["team"]["base_lat"], "lon": m["team"]["base_lon"]}
+        start = min(geo, key=lambda n: haversine_m((here["lat"], here["lon"]), geo[n]))
+        G = self.svc._graph() if hasattr(self.svc, "_graph") else None
+        if G is None:
+            G = nx.Graph()
+            for pid, p in self.svc._wn.links():
+                G.add_edge(p.start_node_name, p.end_node_name, length=float(getattr(p, "length", 1.0) or 1.0))
+        try:
+            path = nx.shortest_path(G, start, m["leak"]["node"], weight="length")
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            path = [start, m["leak"]["node"]]
+        return [{"lat": _f(geo[n][0]), "lon": _f(geo[n][1])} for n in path]
+
+    def mission(self, wo_id: int) -> dict:
+        with session() as s:
+            w = s.get(WorkOrder, wo_id)
+            if not w:
+                raise KeyError(wo_id)
+            a = s.get(Alert, w.alert_id)
+            t = s.scalar(select(Team).where(Team.name == w.team))
+            ev = [_row(e) for e in s.scalars(select(MissionEvent).where(MissionEvent.work_order_id == wo_id)
+                                              .order_by(MissionEvent.id))]
+            notices = [_row(n) for n in s.scalars(select(ResidentNotice).where(ResidentNotice.alert_id == w.alert_id)
+                                                   .order_by(ResidentNotice.id.desc()))]
+            wd, ad = _row(w), (_row(a) if a else None)
+        target = self.leak_point(ad) if ad else None
+        pos = self._last_pos(wo_id)
+        team = _row(t) if t else {"name": wd["team"], "base_lat": settings.map_lat, "base_lon": settings.map_lon}
+        frm = (pos["lat"], pos["lon"]) if pos else (team["base_lat"], team["base_lon"])
+        dist = haversine_m(frm, target[1:]) if target else None
+        dest = f"{target[1]},{target[2]}" if target else ""
+        origin = f"{frm[0]},{frm[1]}"
+        return {
+            "work_order": wd, "alert": ad, "team": team, "position": pos,
+            "trail": cache.get(f"mission:trail:{wo_id}", [])[-120:],
+            "leak": {"node": target[0], "lat": target[1], "lon": target[2]} if target else None,
+            "distance_m": round(dist) if dist is not None else None,
+            "eta_min": round(dist / 1000 / SPEED_KMH * 60) if dist is not None else None,
+            "arrive_m": ARRIVE_M, "events": ev, "notices": notices,
+            "google": {
+                "directions": f"https://www.google.com/maps/dir/?api=1&origin={origin}&destination={dest}&travelmode=driving"
+                if dest else None,
+                "navigate": f"https://www.google.com/maps/dir/?api=1&destination={dest}&travelmode=driving" if dest else None,
+                "embed": (f"https://maps.google.com/maps?saddr={origin}&daddr={dest}&output=embed" if dest else None),
+                "place": f"https://maps.google.com/maps?q={dest}&z=17&output=embed" if dest else None,
+            },
+        }
+
+    # ---------------- residents ----------------
+    def import_residents(self, text: str, replace: bool = False) -> dict:
+        rows, bad = [], 0
+        for r in csv.reader(io.StringIO(text)):
+            if not r or r[0].strip().lower() in ("node", "noeud", "nœud") or r[0].startswith("#"):
+                continue
+            node, phone = r[0].strip(), (r[1].strip() if len(r) > 1 else "")
+            lang = (r[2].strip().lower() if len(r) > 2 and r[2].strip() else "ar")
+            if node not in self.svc._geo or not phone.lstrip("+").replace(" ", "").isdigit() or lang not in ("ar", "en", "both"):
+                bad += 1
+                continue
+            rows.append(Resident(node=node, phone=phone.replace(" ", ""), lang=lang,
+                                 name=(r[3].strip() if len(r) > 3 else "")[:64]))
+        with session() as s:
+            if replace:
+                s.query(Resident).delete()
+            s.add_all(rows)
+            s.commit()
+        return {"imported": len(rows), "rejected": bad}
+
+    def demo_residents(self, per_node: int = 3) -> dict:
+        """Fictional subscribers on every junction, for the demo (never sent by SMS)."""
+        with session() as s:
+            s.query(Resident).filter(Resident.demo == 1).delete()
+            k = 0
+            for n in self.svc._wn.junction_name_list:
+                for j in range(per_node):
+                    k += 1
+                    s.add(Resident(node=n, phone=f"+21600{k:06d}", lang=("ar", "both", "en")[j % 3],
+                                   name=f"Abonné démo {k}", demo=1))
+            s.commit()
+        return {"created": k}
+
+    def zone(self, alert_id: int) -> dict:
+        """Nodes that lose water during the repair + the leak zone, and the residents living there."""
+        with session() as s:
+            a = s.get(Alert, alert_id)
+            if not a:
+                raise KeyError(alert_id)
+            ad = _row(a)
+        cands = [c["node"] for c in (ad["details"].get("candidates") or []) if c["node"] in self.svc._geo]
+        iso = self.svc.isolate(cands[0]) if cands else None
+        nodes = sorted(set((iso["nodes_without_water"] if iso else []) + cands))
+        with session() as s:
+            res = list(s.scalars(select(Resident).where(Resident.node.in_(nodes)))) if nodes else []
+            total = s.scalar(select(func.count(Resident.id)))
+        by_lang = {k: sum(r.lang == k for r in res) for k in ("ar", "en", "both")}
+        return {"alert": ad, "nodes": nodes, "isolation": iso, "residents": len(res),
+                "demo_residents": sum(bool(r.demo) for r in res), "by_lang": by_lang, "registered_total": total or 0,
+                "sample": [{"node": r.node, "phone": r.phone[:-4] + "••••", "lang": r.lang} for r in res[:5]]}
+
+    def draft(self, alert_id: int, hours: float = 4, start: str | None = None) -> dict:
+        z = self.zone(alert_id)
+        a = z["alert"]
+        node = (a["details"].get("candidates") or [{}])[0].get("node", "")
+        tunis = timezone(timedelta(hours=1))           # Tunisia: UTC+1 all year
+        when = start or (datetime.now(tunis) + timedelta(hours=1)).strftime("%H:%M")
+        burst = a["cls"] == "burst"
+        ar = (f"سبيل - إشعار: سيتم قطع الماء في منطقتكم (الحي القريب من النقطة {node}) ابتداءً من الساعة {when} "
+              f"لمدة {hours:g} ساعات تقريبًا بسبب أشغال إصلاح {'انفجار في قناة الماء' if burst else 'تسرب في شبكة الماء'}. "
+              + ("خطر: تجمع المياه وانهيار محتمل للطريق قرب مكان الأشغال، يرجى الابتعاد عنه. " if burst else
+                 "يرجى عدم الاقتراب من مكان الحفر. ")
+              + "ننصح بتخزين الماء. بعد عودة الماء اتركوا الحنفية مفتوحة دقيقتين. نعتذر عن الإزعاج.")
+        en = (f"SABIL notice: water will be cut in your area (near point {node}) from {when} for about {hours:g} hours "
+              f"for {'burst pipe' if burst else 'leak'} repair works. "
+              + ("Danger: flooding and possible road collapse near the works, please keep away. " if burst else
+                 "Please keep away from the excavation. ")
+              + "Please store water. When water returns, let the tap run for 2 minutes. Sorry for the inconvenience.")
+        return {**z, "text_ar": ar, "text_en": en, "start": when, "hours": hours}
+
+    def notify_residents(self, alert_id: int, text_ar: str, text_en: str, work_order_id: int | None = None) -> dict:
+        z = self.zone(alert_id)
+        with session() as s:
+            res = list(s.scalars(select(Resident).where(Resident.node.in_(z["nodes"])))) if z["nodes"] else []
+        real = [r for r in res if not r.demo]
+        groups = {"ar": [r.phone for r in real if r.lang == "ar"], "en": [r.phone for r in real if r.lang == "en"],
+                  "both": [r.phone for r in real if r.lang == "both"]}
+        texts = {"ar": text_ar, "en": text_en, "both": f"{text_ar}\n\n{text_en}"}
+        mode = settings.resident_sms_mode
+        sent = 0
+        for lang, phones in groups.items():
+            if not phones:
+                continue
+            if mode == "msgsms":
+                sent += send_msgsms(phones, texts[lang])
+            else:
+                log.warning("SMS (%s) to %d residents:\n%s", mode, len(phones), texts[lang])
+                sent += len(phones) if mode == "console" else 0
+        with session() as s:
+            n = ResidentNotice(alert_id=alert_id, work_order_id=work_order_id, channel=mode, recipients=len(res),
+                               sent=sent, text_ar=text_ar[:1000], text_en=text_en[:1000], nodes=z["nodes"])
+            s.add(n)
+            s.commit()
+            out = _row(n)
+        if work_order_id:
+            self._event(work_order_id, "residents_sms", note=f"SMS à {len(res)} habitant(s) ({mode})")
+        events.publish("residents_sms", {"alert_id": alert_id, "recipients": len(res), "channel": mode})
+        return {**out, "demo_skipped": len(res) - len(real)}
+
+
+def send_msgsms(phones: list[str], text: str) -> int:
+    """Huawei Cloud Message & SMS (MSGSMS) batch send. Needs an approved signature, a template whose single
+    variable is the whole text, and MSGSMS_* in .env. Returns how many numbers were accepted."""
+    import httpx
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    nonce = uuid.uuid4().hex
+    digest = base64.b64encode(hashlib.sha256((nonce + now + settings.msgsms_app_secret).encode()).digest()).decode()
+    headers = {"Authorization": 'WSSE realm="SDP",profile="UsernameToken",type="Appkey"',
+               "X-WSSE": f'UsernameToken Username="{settings.msgsms_app_key}",PasswordDigest="{digest}",'
+                         f'Nonce="{nonce}",Created="{now}"'}
+    ok = 0
+    for i in range(0, len(phones), 500):                     # API limit per call
+        chunk = phones[i:i + 500]
+        body = {"from": settings.msgsms_sender, "to": ",".join(chunk), "templateId": settings.msgsms_template_id,
+                "templateParas": f'["{text[:480]}"]'}
+        try:
+            r = httpx.post(settings.msgsms_url, data=body, headers=headers, timeout=20)
+            r.raise_for_status()
+            ok += sum(1 for x in r.json().get("result", []) if x.get("status") == "000000")
+        except Exception as exc:     # never break the dashboard because the SMS gateway failed
+            log.error("MSGSMS send failed (%s)", exc)
+    return ok

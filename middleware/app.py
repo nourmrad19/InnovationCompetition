@@ -43,7 +43,46 @@ class WorkOrderIn(BaseModel):
 
 
 class WorkOrderUpdate(BaseModel):
-    status: str = Field(pattern="^(assigned|on_site|done)$")
+    status: str = Field(pattern="^(assigned|en_route|on_site|done)$")
+
+
+class TeamIn(BaseModel):
+    id: int | None = None
+    name: str = Field(min_length=1, max_length=64)
+    leader: str | None = None
+    phone: str | None = None
+    vehicle: str | None = None
+    base_lat: float | None = None
+    base_lon: float | None = None
+    base_label: str | None = None
+
+
+class DispatchIn(BaseModel):
+    alert_id: int
+    team_id: int
+
+
+class PositionIn(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    accuracy: float | None = None
+    t: str = ""                       # technician token from the mission link
+
+
+class TechStatusIn(BaseModel):
+    status: str = Field(pattern="^(en_route|on_site|done)$")
+    t: str = ""
+
+
+class ResidentsIn(BaseModel):
+    csv: str
+    replace: bool = False
+
+
+class NoticeIn(BaseModel):
+    text_ar: str = Field(min_length=1, max_length=1000)
+    text_en: str = Field(min_length=1, max_length=1000)
+    work_order_id: int | None = None
 
 
 class ChatIn(BaseModel):
@@ -207,6 +246,106 @@ def notifications(limit: int = 20):
     return notify.SENT[-limit:][::-1]
 
 
+# ---------------- field: teams, missions, residents ----------------
+def field():
+    from middleware.field import Field
+    return Field(get_service())
+
+
+@app.get("/api/teams")
+def teams(alert_id: int | None = None):
+    return field().teams(alert_id)
+
+
+@app.post("/api/teams")
+def upsert_team(t: TeamIn):
+    return field().upsert_team(t.model_dump())
+
+
+@app.post("/api/missions")
+def dispatch(d: DispatchIn):
+    """Send a team to an alert: work order + technician link."""
+    try:
+        return field().dispatch(d.alert_id, d.team_id)
+    except KeyError as e:
+        raise HTTPException(404, f"not found: {e}")
+
+
+@app.get("/api/missions/{wo_id}")
+def mission(wo_id: int):
+    try:
+        f = field()
+        return {**f.mission(wo_id), "tech_url": f"/tech/{wo_id}?t={f.token(wo_id)}"}
+    except KeyError:
+        raise HTTPException(404, "work order not found")
+
+
+@app.get("/api/missions/{wo_id}/route")
+def mission_route(wo_id: int):
+    try:
+        return field().route(wo_id)
+    except KeyError:
+        raise HTTPException(404, "work order not found")
+
+
+@app.post("/api/missions/{wo_id}/position")
+def mission_position(wo_id: int, p: PositionIn):
+    f = field()
+    if not f.check_token(wo_id, p.t):
+        raise HTTPException(403, "bad mission link")
+    try:
+        return f.position(wo_id, p.lat, p.lon, p.accuracy)
+    except KeyError:
+        raise HTTPException(404, "work order not found")
+
+
+@app.post("/api/missions/{wo_id}/status")
+def mission_status(wo_id: int, u: TechStatusIn):
+    """Used by the technician page (with its link token)."""
+    f = field()
+    if not f.check_token(wo_id, u.t):
+        raise HTTPException(403, "bad mission link")
+    try:
+        return f.set_status(wo_id, u.status)
+    except KeyError:
+        raise HTTPException(404, "work order not found")
+
+
+@app.post("/api/missions/{wo_id}/operator-status")
+def mission_operator_status(wo_id: int, u: WorkOrderUpdate):
+    """Same, from the dashboard (operator)."""
+    try:
+        return field().set_status(wo_id, u.status, note="par l'opérateur")
+    except KeyError:
+        raise HTTPException(404, "work order not found")
+
+
+@app.post("/api/residents/import")
+def residents_import(r: ResidentsIn):
+    return field().import_residents(r.csv, r.replace)
+
+
+@app.post("/api/residents/demo")
+def residents_demo():
+    return field().demo_residents()
+
+
+@app.get("/api/alerts/{alert_id}/residents")
+def residents_draft(alert_id: int, hours: float = 4, start: str | None = None):
+    try:
+        return field().draft(alert_id, hours, start)
+    except KeyError:
+        raise HTTPException(404, "alert not found")
+
+
+@app.post("/api/alerts/{alert_id}/residents/notify")
+def residents_notify(alert_id: int, n: NoticeIn):
+    try:
+        return field().notify_residents(alert_id, n.text_ar, n.text_en, n.work_order_id)
+    except KeyError:
+        raise HTTPException(404, "alert not found")
+
+
 @app.post("/api/agent/chat")
 def agent_chat(c: ChatIn):
     from agents.agent import OpsAgent
@@ -232,3 +371,8 @@ if FRONTEND.exists():
         html = (FRONTEND / "index.html").read_text(encoding="utf-8")
         html = html.replace('/static/style.css"', f'/static/style.css?v={v}"').replace('/static/app.js"', f'/static/app.js?v={v}"')
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/tech/{wo_id}")
+    def tech_page(wo_id: int):
+        """Technician's phone page (GPS, Google Maps navigation, on site, mission done)."""
+        return FileResponse(FRONTEND / "tech.html", headers={"Cache-Control": "no-cache"})
