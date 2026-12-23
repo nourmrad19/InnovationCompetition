@@ -42,8 +42,9 @@ DECISION_FR = {"raise": "Fuite confirmée par les contrôles, intervention recom
                "lower": "Doute sur la mesure, contrôler les capteurs d'abord"}
 
 
-def _log(text: str, now: datetime | None = None) -> dict:
-    return {"at": (now or utcnow()).isoformat(timespec="seconds"), "text": text}
+def _log(text: str, now: datetime | None = None, who: str = "follow") -> dict:
+    """`who`: the agent that wrote it (verify | dispatch | follow), shown on the Huawei Cloud page."""
+    return {"at": (now or utcnow()).isoformat(timespec="seconds"), "text": text, "who": who}
 
 
 def _val(v, unit: str, d: int = 1) -> str:
@@ -164,7 +165,9 @@ def respond(alert_id: int, svc=None) -> dict:
             "close_pipes": svc.isolate(node)["close_pipes"] if node else [],
             "work_order_text": text, "sms": notify.format_alert(a, TEAM, f"Consigne : {text}")[1]}
     inc = {"status": "proposed", **v, "plan": plan,
-           "timeline": [_log(f"Vérifications faites, plan proposé : {DECISION_FR[v['decision']].lower()}")]}
+           "timeline": [_log(f"Vérifications faites, plan proposé : {DECISION_FR[v['decision']].lower()}", who="verify"),
+                        _log(f"Intervention préparée ({len(plan['close_pipes'])} vanne(s) à fermer), en attente de l'accord "
+                             "de l'opérateur", who="dispatch")]}
     with svc.lock:
         done = svc.alert(alert_id)["details"].get("incident")
         if done:
@@ -186,7 +189,7 @@ def decide(alert_id: int, action: str, text: str = "", reason: str = "", false_a
         if action == "reject":
             inc["status"] = "rejected"
             inc["timeline"].append(_log(f"Rejeté par l'opérateur : {reason or 'sans motif'}"
-                                        + (" (fausse alerte)" if false_alarm else "")))
+                                        + (" (fausse alerte)" if false_alarm else ""), who="dispatch"))
             if false_alarm:
                 svc.feedback(alert_id, "false_alarm")
         else:
@@ -196,7 +199,7 @@ def decide(alert_id: int, action: str, text: str = "", reason: str = "", false_a
             inc["status"] = "approved"
             inc["follow"] = {"wo": w["id"], "assigned_at": utcnow().isoformat(), "sent": []}
             inc["timeline"].append(_log(f"{'Approuvé' if action == 'approve' else 'Modifié et approuvé'} : "
-                                        f"ordre de travail n°{w['id']} créé, SMS envoyé à {w['team']}"))
+                                        f"ordre de travail n°{w['id']} créé, SMS envoyé à {w['team']}", who="dispatch"))
         a = _save(alert_id, inc)
     events.publish("incident", {"alert": a, "incident": inc})
     return inc
@@ -245,6 +248,8 @@ def follow_up_tick(now: datetime | None = None, svc=None) -> None:
                     once("escalated", f"Ordre n°{wo} toujours pas pris en charge par {team} : escalade au superviseur", "ESCALADE : ")
                 elif age("assigned_at") > REMIND_ASSIGNED:
                     once("reminded", f"Rappel à {team} : ordre n°{wo} en attente", "RAPPEL : ")
+            elif status == "en_route":
+                once("en_route", f"{team} en route")
             elif status == "on_site":
                 f.setdefault("on_site_at", now.isoformat())
                 once("on_site", f"{team} sur place")

@@ -11,6 +11,7 @@ from middleware import notify
 from middleware.app import app
 from middleware.db import Alert, Reading, session, utcnow
 from middleware.replay import frames
+from middleware.service import get_service
 
 D = "INC"
 
@@ -51,6 +52,7 @@ def test_burst_gets_a_proposed_card_and_nothing_is_sent(client, run):
     assert [c["check"] for c in inc["checks"]] == ["Santé des stations", "Manœuvres récentes", "Stations voisines", "Alertes passées"]
     assert inc["plan"]["node"] == a["details"]["candidates"][0]["node"] and inc["plan"]["close_pipes"]
     assert "INTERVENTION" in inc["plan"]["sms"] and len(inc["stations"]) == 3
+    assert [e["who"] for e in inc["timeline"]] == ["verify", "dispatch"]
     assert not client.get(f"/api/alerts/{a['id']}").json()["work_orders"] and not sent(a["id"], "INTERVENTION")
     ev = [e for e in client.get("/api/events?after=0").json()["events"] if e["type"] == "incident" and e["alert"]["id"] == a["id"]]
     assert len(ev) == 1 and ev[0]["incident"]["status"] == "proposed"
@@ -84,6 +86,10 @@ def test_approve_then_reminder_escalation_and_reopen(client, run):
     incident.follow_up_tick(t0 + timedelta(minutes=50))
     incident.follow_up_tick(t0 + timedelta(minutes=55))
     assert len(sent(aid, "ESCALADE")) == 1 and len(sent(aid, "RAPPEL")) == 1
+
+    get_service().update_work_order(wos[0]["id"], "en_route")        # the team accepted: no pressure check yet
+    incident.follow_up_tick(t0 + timedelta(minutes=58))
+    assert "done_ts" not in client.get(f"/api/alerts/{aid}").json()["details"]["incident"]["follow"]
 
     client.patch(f"/api/workorders/{wos[0]['id']}", json={"status": "done"})
     incident.follow_up_tick(t0 + timedelta(hours=1))

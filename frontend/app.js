@@ -193,13 +193,76 @@ async function loadKpis() {
   $("health-card").title = h.reasons.join("\n") || "Aucun problème détecté";
 }
 
+// Huawei Cloud page: the cloud shown by what it does, not by its architecture
+const AGENTS = {
+  watch:{name:"Veilleur", ic:"i-station", role:"Écoute les stations toutes les 30 minutes et repère les fuites."},
+  verify:{name:"Vérificateur", ic:"i-search", role:"Recoupe avec les capteurs voisins, la pompe et le passé avant d'alerter."},
+  dispatch:{name:"Répartiteur", ic:"i-team", role:"Prépare l'intervention et l'envoie à l'équipe après votre accord."},
+  follow:{name:"Suivi", ic:"i-wrench", role:"Relance l'équipe et vérifie que la pression revient à la normale."}};
+const EFFECTS = {iotda:"relevés reçus des stations", modelarts:"alertes levées par l'IA", smn:"SMS envoyés aux équipes",
+  dcs:"mises à jour en direct", rds:"données archivées", maas:"questions à l'assistant"};
+const dur = (s) => s == null ? "-" : s < 1 ? "< 1 s" : s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min`
+  : `${Math.floor(s / 3600)} h` + (Math.round(s % 3600 / 60) ? " " + String(Math.round(s % 3600 / 60)).padStart(2, "0") : "");
+
 async function loadSystem() {
-  const s = await get("/api/system");
-  const on = Object.fromEntries(s.services.map(x => [x.id, x.cloud]));
-  document.querySelectorAll(".flow .hw").forEach(e => e.classList.toggle("on", !!on[e.dataset.svc]));
+  if (tab !== "cloud") return;
+  const [s, alerts] = await Promise.all([get("/api/system"), get("/api/alerts?limit=50")]);
+  const j = s.journey, svc = Object.fromEntries(s.services.map(x => [x.id, x]));
+  $("trip-total").textContent = j ? dur(j.detect_h * 3600 + (j.sms_s || 0)) : "-";
+  $("trip-sub").textContent = j ? `Dernière fuite (alerte n°${j.alert_id}, ${(CLS[j.cls] || j.cls).toLowerCase()}) : l'IA a eu besoin de `
+    + `${Math.round(j.detect_h * 2)} relevé(s) pour être sûre, puis le cloud a prévenu l'équipe en ${dur(j.sms_s)}.`
+    : "Aucune fuite pour l'instant : le délai réel s'affichera à la prochaine alerte.";
+  const stops = [["i-drop", "La fuite commence", "0", "station sur le terrain"],
+    ["i-cloud", "Le cloud reçoit les mesures", "30 min", "chaque station, en continu"],
+    ["i-search", "L'IA repère la fuite", j ? "+" + dur(j.detect_h * 3600) : "-", "après la fuite"],
+    ["i-sms", "SMS à l'équipe", j && j.sms_s != null ? "+" + dur(j.sms_s) : "-", "après la détection"],
+    ["i-bell", "Plan prêt pour vous", j && j.plan_s != null ? "+" + dur(j.plan_s) : "-", "après la détection"]];
+  $("trip").innerHTML = `<div class="trip-line"><i></i></div>` + stops.map(([ic, t, w, c], i) =>
+    `<div class="stop" style="--i:${i}"><div class="bub"><svg class="ic"><use href="#${ic}"/></svg></div>
+      <div class="when">${w}</div><b>${t}</b><div class="small muted">${c}</div></div>`).join("");
+
+  const feed = [];
+  alerts.forEach(a => {
+    const d = a.details, lead = (d.candidates || [])[0];
+    if (d.received_at) feed.push({who:"watch", at:d.received_at, a,
+      text:`${CLS[a.cls] || a.cls} repérée${lead ? ` près du nœud ${lead.node} (~${num(lead.est_size_m3h, 0)} m³/h)` : ""} · alerte n°${a.id}`});
+    (d.incident?.timeline || []).forEach((e, i) => feed.push({who:e.who || (i ? "follow" : "verify"), at:e.at, text:e.text, a}));
+  });
+  feed.sort((x, y) => y.at.localeCompare(x.at));
+  const incs = alerts.map(a => a.details.incident).filter(Boolean);
+  const waiting = incs.filter(i => ["proposed", "reopened"].includes(i.status)).length;
+  const following = incs.filter(i => i.status === "approved").length;
+  const state = {watch:["En veille sur le réseau", true], verify:["Au repos", false],
+    dispatch:waiting ? [`${waiting} plan(s) attendent votre accord`, true] : ["Au repos", false],
+    follow:following ? [`Suit ${following} intervention(s)`, true] : ["Au repos", false]};
+  $("agents").innerHTML = Object.entries(AGENTS).map(([k, g]) => {
+    const mine = feed.filter(e => e.who === k), [st, busy] = state[k];
+    return `<div class="agent ag-${k} ${busy ? "busy" : ""}"><div class="row"><span class="ag-ic"><svg class="ic"><use href="#${g.ic}"/></svg></span>
+      <b>${g.name}</b><span class="ag-n">${k === "watch" ? int(svc.iotda.count) + " relevés lus" : mine.length + " action(s)"}</span></div>
+      <div class="small muted">${g.role}</div><div class="ag-st"><i></i>${st}</div>
+      <div class="small">${mine[0] ? `<span class="muted">${fmtTs(mine[0].at).slice(11)}</span> ${esc(mine[0].text)}` : "&nbsp;"}</div></div>`;
+  }).join("");
+  $("feed").innerHTML = feed.length ? feed.slice(0, 14).map((e, i) => `<li class="ag-${e.who}" data-i="${i}"><i></i>
+    <span class="muted">${fmtTs(e.at).slice(5)}</span><b>${AGENTS[e.who].name}</b><span>${esc(e.text)}</span></li>`).join("")
+    : `<li class="muted">Rien à signaler. Les agents s'activent dès qu'une fuite est repérée.</li>`;
+  $("feed").querySelectorAll("li[data-i]").forEach(li => li.onclick = () => {
+    const a = feed[li.dataset.i].a;
+    a.details.incident ? openIncident(a) : openZone(a.id);
+  });
+
   $("cloud-grid").innerHTML = s.services.map(x => `<div class="svc ${x.cloud ? "on" : ""}">
-    <div class="row"><b>${esc(x.name)}</b><span class="tag ${x.cloud ? "hw-on" : ""}">${x.cloud ? "Huawei Cloud" : "Local"}</span></div>
-    <div class="small">${esc(x.role)}</div><div class="small muted">${esc(x.detail)}</div></div>`).join("");
+    <div class="svc-n">${int(x.count)}</div><b>${EFFECTS[x.id]}</b>
+    <div class="small muted">${esc(x.short)} · ${x.cloud ? "Huawei Cloud" : "en local"}</div></div>`).join("");
+  const m = s.model;
+  $("model-card").innerHTML = `<div class="mc-big">${m.found} <small>/ ${m.leaks}</small></div>
+    <div class="small">fuites trouvées lors du test à l'aveugle sur toute l'année 2019</div>
+    <ul class="plain small mc">
+      <li><b>${m.false_alarms}</b> fausse alarme sur l'année</li>
+      <li>à <b>${num(m.top3_m, 0)} m</b> de la vraie fuite (médiane, meilleur des 3 lieux proposés)</li>
+      <li><b>${m.classes}</b> types d'événements reconnus : casse, fuite, panne de capteur, manœuvre…</li>
+      <li>appris sur 2018 et des simulations, jamais sur 2019</li></ul>
+    <div class="small muted">Entraîné ${String(m.trained_on).toLowerCase().includes("modelarts") ? "sur Huawei ModelArts" : "en local"}
+      le ${esc(m.trained_at)}</div>`;
 }
 
 // ---------------------------------------------------------------- alerts
@@ -228,12 +291,13 @@ async function loadAlerts() {
         <button data-v="resolved">Résolue</button>
         ${lead && ["open", "confirmed"].includes(a.status) ? `<button data-team="1" class="primary">Envoyer une équipe</button>` : ""}
         ${lead ? `<button data-iso="${esc(lead.node)}">Isoler</button>` : ""}<button data-zone="1">Détails</button>
-        <button data-ask="1">Expliquer</button></div>`;
+        <button data-ask="1">Expliquer</button>${a.details.incident ? '<button data-inc="1">Agent</button>' : ""}</div>`;
     li.onclick = (e) => {
       const b = e.target.closest("button");
       if (b?.dataset.v) return post(`/api/alerts/${a.id}/feedback`, {verdict:b.dataset.v}).then(refresh);
       if (b?.dataset.iso) { drawCandidates(maps.sup, a); return showIsolation(b.dataset.iso); }
       if (b?.dataset.zone) return openZone(a.id);
+      if (b?.dataset.inc) return openIncident(a);
       if (b?.dataset.team) return openTeams(a);
       if (b?.dataset.ask) { openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
       selected = a.id; drawCandidates(maps.sup, a); clearIso(maps.sup); loadAlerts();
@@ -442,7 +506,10 @@ $("alarm-mute").onclick = stopSiren;
 $("alarm-close").onclick = () => { stopSiren(); $("alarm").classList.add("hidden"); };
 
 function onLiveEvent(ev) {
-  if (ev.type === "alert" && ev.siren) showAlarm(ev);
+  if (ev.type === "incident") {
+    if (["proposed", "reopened"].includes(ev.incident.status) || incId === ev.alert.id) openIncident(ev.alert);
+    refresh();
+  } else if (ev.type === "alert" && ev.siren) showAlarm(ev);
   else if (ev.type === "alert") refresh();
   if (ev.type === "mission") { refresh(); if (missionId === ev.work_order_id) loadMission(); }
 }
@@ -467,7 +534,7 @@ function connectStream() {
     if (lastSeq == null || last < lastSeq) lastSeq = last;        // first connection, or the API restarted
     streamOk = true;
   });
-  for (const k of ["alert", "mission", "residents_sms"])
+  for (const k of ["alert", "incident", "mission", "residents_sms"])
     es.addEventListener(k, e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
   es.onerror = () => { es.close(); streamOk = false; setTimeout(connectStream, 3000); };
 }
@@ -606,7 +673,51 @@ async function openZone(id) {
 }
 function closeZone() { $("zone").classList.add("hidden"); zoneId = null; }
 $("zone").onclick = (e) => { if (e.target.id === "zone") closeZone(); };
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); stopSiren(); closeModals(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); closeIncident(); stopSiren(); closeModals(); } });
+
+// ---------------------------------------------------------------- incident card: the agent verifies, proposes, acts after approval, follows up
+const DECISION = {raise:"Escalader", hold:"Attendre", lower:"Abaisser"};
+const EFFECT = {raise:"✔", ok:"✔", hold:"⚠", lower:"✖"};
+const INC = {proposed:"Proposé", approved:"Approuvé", rejected:"Rejeté", reopened:"Rouvert", closed:"Clos"};
+let incId = null;
+
+function openIncident(a) {
+  const inc = a.details.incident, p = inc.plan, open = ["proposed", "reopened"].includes(inc.status);
+  incId = a.id;
+  $("inc").classList.remove("hidden");
+  $("i-head").className = "zone-head " + a.priority;
+  $("i-head").innerHTML = `<svg class="ic big"><use href="#i-bell"/></svg>
+    <div><div class="z-kicker">Agent SABIL · alerte n°${a.id} · ${INC[inc.status]}</div>
+      <h2>${CLS[a.cls] || a.cls}${p.node ? ` · nœud ${esc(p.node)}` : ""}</h2></div>
+    <button id="i-close" class="ghost">✕</button>`;
+  $("i-close").onclick = closeIncident;
+  $("i-body").innerHTML = `
+    <section><h3>Vérifications</h3><ul class="plain checks">${inc.checks.map(c => `<li><span class="e ${c.effect}">${EFFECT[c.effect]}</span>
+      <div><b>${esc(c.check)}</b> <span class="small">${esc(c.result)}</span></div></li>`).join("")}</ul>
+      <p><span class="tag d-${inc.decision}">${DECISION[inc.decision]}</span> ${esc(inc.why)}</p></section>
+    <section><h3>Plan proposé</h3>
+      ${p.node ? `<p class="small">Fuite ~${num(p.size_m3h, 0)} m³/h au nœud <b>${esc(p.node)}</b> · fermer les conduites <b>${p.close_pipes.map(esc).join(", ")}</b></p>` : ""}
+      <label class="fld">Ordre de travail<textarea id="i-text" ${open ? "" : "disabled"}>${esc(p.work_order_text)}</textarea></label>
+      <p class="small muted">SMS à l'équipe : ${esc(p.sms)}</p></section>
+    <section><h3>Suivi</h3><ul class="plain small">${inc.timeline.map(e => `<li>${fmtTs(e.at)} · ${esc(e.text)}</li>`).join("")}</ul></section>
+    ${open ? `<div class="zactions"><button data-i="reject">Rejeter</button>
+      <button data-i="edit" title="Envoyer l'ordre avec le texte modifié">Modifier</button>
+      <button data-i="approve" class="primary">Approuver</button></div><p id="i-msg" class="small"></p>` : ""}`;
+  $("i-body").querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {
+    const body = {action:b.dataset.i, text:$("i-text").value};
+    if (body.action === "reject") {
+      body.reason = prompt("Motif du rejet ?");
+      if (body.reason == null) return;
+      body.false_alarm = confirm("Enregistrer comme fausse alerte ?");
+    }
+    const r = await post(`/api/alerts/${a.id}/incident`, body);
+    if (r.detail) { $("i-msg").textContent = typeof r.detail === "string" ? r.detail : "Requête refusée."; return; }
+    openIncident({...a, details:{...a.details, incident:r}});
+    refresh();
+  });
+}
+function closeIncident() { $("inc").classList.add("hidden"); incId = null; }
+$("inc").onclick = (e) => { if (e.target.id === "inc") closeIncident(); };
 
 // ---------------------------------------------------------------- field: team, mission, residents SMS
 const MS = {assigned:"Assignée", en_route:"En route", on_site:"Sur place", done:"Terminée"};

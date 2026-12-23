@@ -1,15 +1,16 @@
 """Business logic between the AI pipeline, storage, cache and notifications."""
 from __future__ import annotations
 
+import json
 import threading
 from datetime import datetime, timedelta
 
 import networkx as nx
 import numpy as np
 import wntr
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from ai.ltown import LTownMonitor, LTownPipeline
+from ai.ltown import ARTIFACTS, LTownMonitor, LTownPipeline
 from dataset.config import LEAK_CLASSES, LTOWN_INP, PRIORITY, STEPS_PER_DAY, TIMESTEP_S
 from middleware import events, notify
 from middleware.cache import cache
@@ -204,7 +205,8 @@ class AquaLeakService:
             notify_it, why = False, "escalated"
             if a is None:
                 a = Alert(district=district, opened_at=self._step_time(district, ev["start_step"]), updated_at=now,
-                          cls=ev["cls"], priority=PRIORITY[ev["cls"]], confidence=ev["confidence"], details=details)
+                          cls=ev["cls"], priority=PRIORITY[ev["cls"]], confidence=ev["confidence"],
+                          details={**details, "received_at": now.isoformat(timespec="seconds")})
                 s.add(a)
                 s.commit()
                 self.open_alert[district] = a.id
@@ -572,7 +574,25 @@ class AquaLeakService:
     def system(self) -> dict:
         db = settings.database_url.split(":", 1)[0]
         iot_last = cache.get("iotda:last")
-        return {"services": [
+        with session() as s:
+            n = {m: s.scalar(select(func.count()).select_from(m)) for m in (Reading, Alert, WorkOrder)}
+            leak = next((a for a in s.scalars(select(Alert).where(Alert.cls.in_(LEAKS)).order_by(Alert.id.desc()).limit(20))
+                         if "received_at" in a.details and not a.details.get("slow_drift")), None)
+        journey = None
+        if leak:
+            d = leak.details
+            sms = next((x["at"] for x in notify.SENT if x["alert_id"] == leak.id), None)
+            seconds = lambda t: max((datetime.fromisoformat(t) - datetime.fromisoformat(d["received_at"])).total_seconds(), 0)
+            journey = {"alert_id": leak.id, "cls": leak.cls, "detect_h": d.get("window_steps", 1) * TIMESTEP_S / 3600,
+                       "sms_s": seconds(sms) if sms else None,
+                       "plan_s": seconds(d["incident"]["timeline"][0]["at"]) if d.get("incident") else None}
+        blind = json.loads((ARTIFACTS / "battledim_first_run.json").read_text())["2019"]
+        model = {"classes": len(self.pipe.meta["classes"]), "trained_on": self.pipe.meta.get("trained_on"),
+                 "trained_at": self.pipe.meta.get("trained_at"), "found": blind["found"], "leaks": blind["leaks"],
+                 "false_alarms": blind["false_alarms"], "top3_m": blind["median_top3_m"]}
+        count = {"iotda": n[Reading], "rds": sum(n.values()), "dcs": events.last_seq(), "smn": len(notify.SENT),
+                 "maas": int(cache.get("chat:n", 0)), "modelarts": n[Alert]}
+        services = [
             {"id": "iotda", "name": "IoTDA", "short": "IoTDA", "role": "Réception des mesures des stations",
              "cloud": bool(settings.iotda_endpoint),
              "detail": (f"dernier message {iot_last}" if iot_last else "aucun message reçu")
@@ -590,7 +610,8 @@ class AquaLeakService:
              "cloud": "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower(),
              "detail": ("entraînés sur " + self.pipe.meta["trained_on"]) if "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower()
              else "entraînés en local"},
-        ]}
+        ]
+        return {"services": [{**x, "count": count[x["id"]]} for x in services], "journey": journey, "model": model}
 
     def series(self, district: str, last: int = 96) -> dict:
         with session() as s:

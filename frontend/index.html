@@ -24,6 +24,7 @@
     <symbol id="i-map" viewBox="0 0 24 24"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 3v15M15 6v15" stroke="currentColor" stroke-width="2"/></symbol>
     <symbol id="i-station" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9V5M8 3.5a6 6 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="15" r="2.2"/></symbol>
     <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 3.5a5 5 0 0 0-5.7 6.6L3 16l2 5 5-2 5.9-5.8a5 5 0 0 0 6.6-5.7l-3.2 3.2-3.3-.8-.8-3.3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 19h10a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.6 1.5A3.8 3.8 0 0 0 7 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 20c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17" cy="9" r="2.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 14.2c2.4.2 4 1.7 4.5 4.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
@@ -163,19 +164,23 @@
     </section>
   </main>
 
-  <!-- Huawei Cloud -->
+  <!-- Huawei Cloud : ce que le cloud fait, montré par ses effets -->
   <main id="tab-cloud" class="tab one">
     <section class="card">
-      <h2>Services Huawei Cloud</h2>
-      <p class="small muted">Par défaut, chaque brique tourne en local. Elle passe sur Huawei Cloud quand on remplit <code>.env</code>
-        (voir <code>docs/huawei-migration.md</code>). Cette page montre ce qui est réellement branché.</p>
-      <div class="flow">
-        <span>Station ESP32</span><i></i><span class="hw" data-svc="iotda">IoTDA</span><i></i><span>API · ECS</span><i></i>
-        <span class="hw" data-svc="rds">RDS</span><span class="hw" data-svc="dcs">DCS Redis</span><i></i>
-        <span class="hw" data-svc="modelarts">ModelArts</span><i></i><span class="hw" data-svc="smn">SMN</span><i></i><span>Équipes</span>
-      </div>
-      <div id="cloud-grid" class="grid3"></div>
+      <div class="row"><h2>De la fuite au SMS</h2><span id="trip-total" class="trip-total"></span></div>
+      <p id="trip-sub" class="small muted"></p>
+      <div id="trip" class="trip"></div>
     </section>
+    <section class="card">
+      <h2>Salle de contrôle : 4 agents travaillent pour vous</h2>
+      <div id="agents" class="agents"></div>
+      <h3 class="feed-h">Fil d'activité</h3>
+      <ul id="feed" class="plain feed"></ul>
+    </section>
+    <div class="cloud-low">
+      <section class="card"><h2>Ce que le cloud a fait</h2><div id="cloud-grid" class="grid3"></div></section>
+      <section class="card mcard"><h2>Fiche du modèle</h2><div id="model-card"></div></section>
+    </div>
   </main>
 </div>
 
@@ -223,6 +228,14 @@
     <div class="zone-head"><svg class="ic big"><use href="#i-bell"/></svg><div><div class="z-kicker" id="sm-kicker"></div>
       <h2>Prévenir les habitants de la zone par SMS</h2></div><button class="ghost" data-close="sms-modal">✕</button></div>
     <div class="zone-body" id="sm-body"></div>
+  </div>
+</div>
+
+<!-- Carte d'incident proposée par l'agent -->
+<div id="inc" class="zone-wrap hidden">
+  <div class="zone inc">
+    <div class="zone-head" id="i-head"></div>
+    <div class="zone-body" id="i-body"></div>
   </div>
 </div>
 

@@ -116,8 +116,11 @@ def test_work_order_progress_resolves_alert(client, burst_run):
 def test_notifications_and_cloud_status(client, burst_run):
     n = client.get("/api/notifications").json()
     assert n and n[0]["priority"] and n[0]["channel"] == "console"
-    svc = {s["id"]: s for s in client.get("/api/system").json()["services"]}
+    system = client.get("/api/system").json()
+    svc = {s["id"]: s for s in system["services"]}
     assert set(svc) == {"iotda", "rds", "dcs", "smn", "maas", "modelarts"}
+    assert svc["iotda"]["count"] > 0 and svc["modelarts"]["count"] > 0 and svc["smn"]["count"] > 0
+    assert system["model"]["leaks"] == 19 and system["journey"]["detect_h"] > 0
     assert not svc["rds"]["cloud"] and not svc["smn"]["cloud"] and not svc["iotda"]["cloud"]   # tests run fully local
 
 

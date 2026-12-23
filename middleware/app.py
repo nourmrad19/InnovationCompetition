@@ -388,6 +388,7 @@ def residents_notify(alert_id: int, n: NoticeIn):
 @app.post("/api/agent/chat")
 def agent_chat(c: ChatIn):
     from agents.agent import OpsAgent
+    cache.set("chat:n", int(cache.get("chat:n", 0)) + 1)
     return OpsAgent().chat(c.message, c.history)
 
 
