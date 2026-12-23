@@ -132,7 +132,7 @@ flowchart LR
 | Verify | **Incident agent**: station health, recent pump/tank operations, nearby stations, past alerts → raise / hold / lower, with the reason |
 | Act | Work order, valve plan, team SMS and resident SMS, sent only after the operator approves |
 | Follow | Reminder after 15 min, escalation after 45 min, alert closed when pressure recovers (or reopened) |
-| Explain | Ops assistant on ModelArts Studio (MaaS), in French, Arabic or English |
+| Explain | Ops assistant on ModelArts Studio (MaaS), answers in English, French or Arabic |
 
 ## Results
 

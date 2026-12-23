@@ -1,4 +1,4 @@
 name,leader,phone,vehicle,base_label,base_lat,base_lon
-Équipe A,Chef d'équipe A,+21600000000,Camion d'intervention 01,Station de pompage R1,,
-Équipe B,Chef d'équipe B,,Camion d'intervention 02,Station de pompage R2,,
-Équipe C,Chef d'équipe C,,Camion d'intervention 03,Réservoir T1,,
+Team A,Team leader A,+21600000000,Service truck 01,Pumping station R1,,
+Team B,Team leader B,,Service truck 02,Pumping station R2,,
+Team C,Team leader C,,Service truck 03,Reservoir T1,,

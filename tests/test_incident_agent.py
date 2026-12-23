@@ -49,7 +49,7 @@ def test_burst_gets_a_proposed_card_and_nothing_is_sent(client, run):
     a = run[0]
     inc = incident.respond(a["id"])                   # also started in a thread by the alert: only one is kept
     assert inc["status"] == "proposed" and inc["decision"] == "raise", inc["why"]
-    assert [c["check"] for c in inc["checks"]] == ["Santé des stations", "Manœuvres récentes", "Stations voisines", "Alertes passées"]
+    assert [c["check"] for c in inc["checks"]] == ["Station health", "Recent operations", "Nearby stations", "Past alerts"]
     assert inc["plan"]["node"] == a["details"]["candidates"][0]["node"] and inc["plan"]["close_pipes"]
     assert "INTERVENTION" in inc["plan"]["sms"] and len(inc["stations"]) == 3
     assert [e["who"] for e in inc["timeline"]] == ["verify", "dispatch"]
@@ -80,12 +80,12 @@ def test_approve_then_reminder_escalation_and_reopen(client, run):
 
     t0 = utcnow()
     incident.follow_up_tick(t0 + timedelta(minutes=5))
-    assert not sent(aid, "RAPPEL")
+    assert not sent(aid, "REMINDER")
     incident.follow_up_tick(t0 + timedelta(minutes=20))
-    assert len(sent(aid, "RAPPEL")) == 1
+    assert len(sent(aid, "REMINDER")) == 1
     incident.follow_up_tick(t0 + timedelta(minutes=50))
     incident.follow_up_tick(t0 + timedelta(minutes=55))
-    assert len(sent(aid, "ESCALADE")) == 1 and len(sent(aid, "RAPPEL")) == 1
+    assert len(sent(aid, "ESCALATION")) == 1 and len(sent(aid, "REMINDER")) == 1
 
     get_service().update_work_order(wos[0]["id"], "en_route")        # the team accepted: no pressure check yet
     incident.follow_up_tick(t0 + timedelta(minutes=58))
@@ -103,9 +103,9 @@ def test_approve_then_reminder_escalation_and_reopen(client, run):
 def test_edit_after_reopen_then_recovery_closes(client, run):
     a, rest = run
     aid = a["id"]
-    inc = client.post(f"/api/alerts/{aid}/incident", json={"action": "edit", "text": "Chercher la fuite près de la vanne."}).json()
+    inc = client.post(f"/api/alerts/{aid}/incident", json={"action": "edit", "text": "Look for the leak near the valve."}).json()
     w = client.get(f"/api/alerts/{aid}").json()["work_orders"][-1]
-    assert inc["status"] == "approved" and w["instructions"] == "Chercher la fuite près de la vanne."
+    assert inc["status"] == "approved" and w["instructions"] == "Look for the leak near the valve."
     client.patch(f"/api/workorders/{w['id']}", json={"status": "done"})
     incident.follow_up_tick()
     last = datetime.fromisoformat(rest[-1]["ts"])

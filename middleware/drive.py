@@ -42,7 +42,7 @@ def main() -> None:
         if r["status"] == "on_site":
             break
         time.sleep(pause)
-    print(f"\n{r['status']} - now click 'Mission terminée' on the dashboard (or on the technician page)")
+    print(f"\n{r['status']} - now click 'Mission done' on the dashboard (or on the technician page)")
 
 
 if __name__ == "__main__":

@@ -328,7 +328,7 @@ def mission_position(wo_id: int, p: PositionIn):
 
 @app.post("/api/missions/{wo_id}/start")
 def mission_start(wo_id: int, u: TokenIn):
-    """The technician presses 'Démarrer la mission'."""
+    """The technician presses 'Start the mission'."""
     f = field()
     if not f.check_token(wo_id, u.t):
         raise HTTPException(403, "bad mission link")
@@ -354,7 +354,7 @@ def mission_status(wo_id: int, u: TechStatusIn):
 def mission_operator_status(wo_id: int, u: WorkOrderUpdate):
     """Same, from the dashboard (operator)."""
     try:
-        return field().set_status(wo_id, u.status, note="par l'opérateur")
+        return field().set_status(wo_id, u.status, note="by the operator")
     except KeyError:
         raise HTTPException(404, "work order not found")
 

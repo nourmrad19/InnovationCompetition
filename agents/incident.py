@@ -36,10 +36,10 @@ NEAR_DROP_M = -0.2                          # mean change of the 3 nearest stati
 PUMP_CHANGE_M3H = 10.0                      # pump flow vs the same hours the day before
 OPS_WINDOW = timedelta(hours=6)             # an operational_change alert this recent can explain the event
 SIMILAR_M = 300                             # past alerts this close (pipe distance) count as the same place
-TEAM, OPEN = "INTERVENTION : ", ("proposed", "reopened")
-DECISION_FR = {"raise": "Fuite confirmée par les contrôles, intervention recommandée",
-               "hold": "À confirmer avant d'intervenir",
-               "lower": "Doute sur la mesure, contrôler les capteurs d'abord"}
+TEAM, OPEN = "INTERVENTION: ", ("proposed", "reopened")
+DECISION_TEXT = {"raise": "Leak confirmed by the checks, intervention recommended",
+                 "hold": "To be confirmed before intervening",
+                 "lower": "Doubt on the measurement, check the sensors first"}
 
 
 def _log(text: str, now: datetime | None = None, who: str = "follow") -> dict:
@@ -48,7 +48,7 @@ def _log(text: str, now: datetime | None = None, who: str = "follow") -> dict:
 
 
 def _val(v, unit: str, d: int = 1) -> str:
-    return "n/d" if v is None else f"{v:.{d}f} {unit}"
+    return "n/a" if v is None else f"{v:.{d}f} {unit}"
 
 
 def verify(alert_id: int, svc=None) -> dict:
@@ -57,7 +57,7 @@ def verify(alert_id: int, svc=None) -> dict:
     c = svc.alert_context(alert_id)
     a, checks = c["alert"], []
     near = [x for x in c["stations"] if x["distance_m"] is not None][:3]
-    names = ", ".join(x["station"] for x in near) or "aucune"
+    names = ", ".join(x["station"] for x in near) or "none"
     opened = datetime.fromisoformat(a["opened_at"])
 
     def check(name: str, effect: str, result: str) -> None:
@@ -69,11 +69,11 @@ def verify(alert_id: int, svc=None) -> dict:
     weak = [f"AQ-{x['node']} ({', '.join(i)})" for x in near
             if (i := [k for k in issues.get(x["node"], []) if k in ("stale", "low_battery")])]
     if faulty:
-        check("Santé des stations", "lower", f"capteur en panne : {', '.join(faulty)}, mesure peu fiable")
+        check("Station health", "lower", f"faulty sensor: {', '.join(faulty)}, unreliable reading")
     elif weak:
-        check("Santé des stations", "hold", f"station(s) à vérifier : {', '.join(weak)}")
+        check("Station health", "hold", f"station(s) to check: {', '.join(weak)}")
     else:
-        check("Santé des stations", "ok", f"stations proches en bon état ({names})")
+        check("Station health", "ok", f"nearby stations in good condition ({names})")
 
     with session() as s:
         rows = list(s.scalars(select(Reading).where(Reading.district == a["district"],
@@ -87,36 +87,36 @@ def verify(alert_id: int, svc=None) -> dict:
              and opened + timedelta(hours=h0) <= r.ts < opened + timedelta(hours=h1)]
         return float(np.mean(v)) if v else None
     pump, pump_y, tank, tank_y = mean("pump_m3h", -2, 2), mean("pump_m3h", -26, -22), mean("tank_m", -2, 2), mean("tank_m", -26, -22)
-    ops_txt = (f"pompe {_val(pump, 'm³/h')} (veille {_val(pump_y, 'm³/h')}), "
-               f"réservoir {_val(tank, 'm', 2)} (veille {_val(tank_y, 'm', 2)}), pas de journal des vannes")
+    ops_txt = (f"pump {_val(pump, 'm³/h')} (day before {_val(pump_y, 'm³/h')}), "
+               f"tank {_val(tank, 'm', 2)} (day before {_val(tank_y, 'm', 2)}), no valve log")
     if ops:
-        check("Manœuvres récentes", "hold", f"manœuvre détectée juste avant (alerte n°{ops[0]}) ; {ops_txt}")
+        check("Recent operations", "hold", f"operation detected just before (alert #{ops[0]}); {ops_txt}")
     elif pump is not None and pump_y is not None and abs(pump - pump_y) > PUMP_CHANGE_M3H:
-        check("Manœuvres récentes", "hold", f"débit de la pompe inhabituel : {ops_txt}")
+        check("Recent operations", "hold", f"unusual pump flow: {ops_txt}")
     else:
-        check("Manœuvres récentes", "ok", f"aucune manœuvre : {ops_txt}")
+        check("Recent operations", "ok", f"no operation: {ops_txt}")
 
     d = [x["delta_m"] for x in near if x["delta_m"] is not None]
     if not d:
-        check("Stations voisines", "hold", "pas assez d'historique pour comparer les stations voisines")
+        check("Nearby stations", "hold", "not enough history to compare the nearby stations")
     elif np.mean(d) <= NEAR_DROP_M:
-        check("Stations voisines", "raise", f"les stations les plus proches ({names}) baissent de {np.mean(d):+.2f} m en moyenne")
+        check("Nearby stations", "raise", f"the nearest stations ({names}) drop by {np.mean(d):+.2f} m on average")
     else:
-        check("Stations voisines", "hold", f"les stations les plus proches ({names}) ne baissent que de {np.mean(d):+.2f} m")
+        check("Nearby stations", "hold", f"the nearest stations ({names}) only drop by {np.mean(d):+.2f} m")
 
     lead, G = c["leak"]["node"], svc._graph()
     close = nx.single_source_dijkstra_path_length(G, lead, cutoff=SIMILAR_M, weight="length") if lead in G else {}
     with session() as s:
         past = [x for x in s.scalars(select(Alert).where(Alert.id < alert_id))
                 if (x.details.get("candidates") or [{}])[0].get("node") in close]
-    false = [f"n°{x.id}" for x in past if x.status == "false_alarm"]
-    real = [f"n°{x.id}" for x in past if x.status in ("confirmed", "resolved")]
+    false = [f"#{x.id}" for x in past if x.status == "false_alarm"]
+    real = [f"#{x.id}" for x in past if x.status in ("confirmed", "resolved")]
     if len(false) > len(real):
-        check("Alertes passées", "lower", f"{len(false)} fausse(s) alerte(s) à moins de {SIMILAR_M} m ({', '.join(false[-3:])})")
+        check("Past alerts", "lower", f"{len(false)} false alarm(s) within {SIMILAR_M} m ({', '.join(false[-3:])})")
     elif real:
-        check("Alertes passées", "ok", f"{len(real)} fuite(s) déjà confirmée(s) à moins de {SIMILAR_M} m ({', '.join(real[-3:])}) : point faible connu")
+        check("Past alerts", "ok", f"{len(real)} leak(s) already confirmed within {SIMILAR_M} m ({', '.join(real[-3:])}): known weak point")
     else:
-        check("Alertes passées", "ok", f"aucune alerte passée à moins de {SIMILAR_M} m")
+        check("Past alerts", "ok", f"no past alert within {SIMILAR_M} m")
 
     effects = {x["effect"] for x in checks}
     decision = "lower" if "lower" in effects else "hold" if "hold" in effects else "raise"
@@ -124,16 +124,16 @@ def verify(alert_id: int, svc=None) -> dict:
 
 
 def _why(decision: str, checks: list[dict]) -> str:
-    text = (f"{DECISION_FR[decision]} : " + " ; ".join(x["result"] for x in checks if x["effect"] == decision) + "."
-            + (" Aucun autre contrôle ne s'y oppose." if decision == "raise" else ""))
+    text = (f"{DECISION_TEXT[decision]}: " + "; ".join(x["result"] for x in checks if x["effect"] == decision) + "."
+            + (" No other check goes against it." if decision == "raise" else ""))
     if settings.llm_base_url and settings.llm_api_key:
         try:
             r = httpx.post(f"{settings.llm_base_url.rstrip('/')}/chat/completions", timeout=30,
                            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
                            json={"model": settings.llm_model, "temperature": 0.2, "messages": [
-                               {"role": "system", "content": "Explique en une ou deux phrases, en français, la décision "
-                                                             "d'un agent de détection de fuites. N'invente rien."},
-                               {"role": "user", "content": json.dumps({"decision": DECISION_FR[decision], "checks": checks},
+                               {"role": "system", "content": "Explain in one or two sentences, in English, the decision "
+                                                             "of a leak-detection agent. Do not invent anything."},
+                               {"role": "user", "content": json.dumps({"decision": DECISION_TEXT[decision], "checks": checks},
                                                                       ensure_ascii=False)}]})
             r.raise_for_status()
             return r.json()["choices"][0]["message"]["content"].strip() or text
@@ -163,11 +163,11 @@ def respond(alert_id: int, svc=None) -> dict:
     text = svc.instructions(a)
     plan = {"node": node, "size_m3h": cands[0].get("est_size_m3h") if cands else None,
             "close_pipes": svc.isolate(node)["close_pipes"] if node else [],
-            "work_order_text": text, "sms": notify.format_alert(a, TEAM, f"Consigne : {text}")[1]}
+            "work_order_text": text, "sms": notify.format_alert(a, TEAM, f"Instructions: {text}")[1]}
     inc = {"status": "proposed", **v, "plan": plan,
-           "timeline": [_log(f"Vérifications faites, plan proposé : {DECISION_FR[v['decision']].lower()}", who="verify"),
-                        _log(f"Intervention préparée ({len(plan['close_pipes'])} vanne(s) à fermer), en attente de l'accord "
-                             "de l'opérateur", who="dispatch")]}
+           "timeline": [_log(f"Checks done, plan proposed: {DECISION_TEXT[v['decision']].lower()}", who="verify"),
+                        _log(f"Intervention prepared ({len(plan['close_pipes'])} valve(s) to close), waiting for the "
+                             "operator's approval", who="dispatch")]}
     with svc.lock:
         done = svc.alert(alert_id)["details"].get("incident")
         if done:
@@ -188,18 +188,18 @@ def decide(alert_id: int, action: str, text: str = "", reason: str = "", false_a
             raise ValueError(f"incident already {inc['status']}")
         if action == "reject":
             inc["status"] = "rejected"
-            inc["timeline"].append(_log(f"Rejeté par l'opérateur : {reason or 'sans motif'}"
-                                        + (" (fausse alerte)" if false_alarm else ""), who="dispatch"))
+            inc["timeline"].append(_log(f"Rejected by the operator: {reason or 'no reason given'}"
+                                        + (" (false alarm)" if false_alarm else ""), who="dispatch"))
             if false_alarm:
                 svc.feedback(alert_id, "false_alarm")
         else:
             text = (text.strip() if action == "edit" else "") or inc["plan"]["work_order_text"]
             w = svc.create_work_order(alert_id, instructions=text)
-            notify.send(a, TEAM, f"Consigne : {text}")
+            notify.send(a, TEAM, f"Instructions: {text}")
             inc["status"] = "approved"
             inc["follow"] = {"wo": w["id"], "assigned_at": utcnow().isoformat(), "sent": []}
-            inc["timeline"].append(_log(f"{'Approuvé' if action == 'approve' else 'Modifié et approuvé'} : "
-                                        f"ordre de travail n°{w['id']} créé, SMS envoyé à {w['team']}", who="dispatch"))
+            inc["timeline"].append(_log(f"{'Approved' if action == 'approve' else 'Edited and approved'}: "
+                                        f"work order #{w['id']} created, SMS sent to {w['team']}", who="dispatch"))
         a = _save(alert_id, inc)
     events.publish("incident", {"alert": a, "incident": inc})
     return inc
@@ -233,7 +233,7 @@ def follow_up_tick(now: datetime | None = None, svc=None) -> None:
             f, n = inc["follow"], len(inc["timeline"])
             with session() as s:
                 w = s.get(WorkOrder, f["wo"])
-                status, wo, team = (w.status, w.id, w.team) if w else ("done", f["wo"], "l'équipe")
+                status, wo, team = (w.status, w.id, w.team) if w else ("done", f["wo"], "the team")
 
             def once(key: str, text: str, prefix: str = "") -> None:
                 if key not in f["sent"]:
@@ -245,20 +245,20 @@ def follow_up_tick(now: datetime | None = None, svc=None) -> None:
 
             if status == "assigned":
                 if age("assigned_at") > ESCALATE_ASSIGNED:
-                    once("escalated", f"Ordre n°{wo} toujours pas pris en charge par {team} : escalade au superviseur", "ESCALADE : ")
+                    once("escalated", f"Order #{wo} still not taken by {team}: escalated to the supervisor", "ESCALATION: ")
                 elif age("assigned_at") > REMIND_ASSIGNED:
-                    once("reminded", f"Rappel à {team} : ordre n°{wo} en attente", "RAPPEL : ")
+                    once("reminded", f"Reminder to {team}: order #{wo} waiting", "REMINDER: ")
             elif status == "en_route":
-                once("en_route", f"{team} en route")
+                once("en_route", f"{team} on the road")
             elif status == "on_site":
                 f.setdefault("on_site_at", now.isoformat())
-                once("on_site", f"{team} sur place")
+                once("on_site", f"{team} on site")
                 if age("on_site_at") > REMIND_ON_SITE:
-                    once("reminded_on_site", f"Rappel à {team} : intervention n°{wo} sur place depuis longtemps", "RAPPEL : ")
+                    once("reminded_on_site", f"Reminder to {team}: intervention #{wo} on site for a long time", "REMINDER: ")
             elif "done_ts" not in f:
                 frame = svc._now(a["district"])
                 f["done_ts"] = frame.isoformat() if frame else a["opened_at"]
-                once("done", "Intervention terminée : contrôle du retour de la pression")
+                once("done", "Intervention done: checking that the pressure comes back")
             else:
                 with session() as s:
                     rows = list(s.scalars(select(Reading).where(Reading.district == a["district"],
@@ -268,10 +268,10 @@ def follow_up_tick(now: datetime | None = None, svc=None) -> None:
                     gap = _gap(a, inc["stations"], rows)
                     if gap is None or gap > NEAR_DROP_M:
                         inc["status"] = "closed"
-                        inc["timeline"].append(_log(f"Pression revenue à la normale ({_val(gap, 'm', 2)} aux stations proches) : incident clos", now))
+                        inc["timeline"].append(_log(f"Pressure back to normal ({_val(gap, 'm', 2)} at nearby stations): incident closed", now))
                     else:
                         inc["status"] = "reopened"
-                        inc["timeline"].append(_log(f"La pression n'est pas revenue ({gap:+.2f} m aux stations proches) : alerte rouverte", now))
+                        inc["timeline"].append(_log(f"Pressure did not come back ({gap:+.2f} m at nearby stations): alert reopened", now))
                         with session() as s:
                             x = s.get(Alert, aid)
                             x.status, x.closed_at = "open", None
