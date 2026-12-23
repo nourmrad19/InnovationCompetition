@@ -28,13 +28,13 @@ flowchart LR
 |---|---|
 | `dataset/` | BattLeDIM download (checksums) and loading, L-Town network file, EPANET scenario simulator with sensor noise and faults |
 | `ai/` | Monitor (`ltown.py`), training, BattLeDIM evaluation and report, sensor placement, trained artifacts in `artifacts/ltown/` |
-| `agents/` | Ops agent (LLM + tools, offline fallback) and `skills/` for CodeArts Agent |
+| `agents/` | Ops agent (LLM + tools, offline fallback), incident agent (`incident.py`) and `skills/` for CodeArts Agent |
 | `middleware/` | FastAPI API, storage (SQLite/RDS), cache (memory/Redis), notifications (console/SMN), IoTDA adapter, replay tool |
 | `frontend/` | SABIL dashboard in French (plain HTML/JS, Leaflet, ECharts, logo colours) - no build step. Pages: Supervision (KPIs incl. water lost/saved, map with drop-shaped stations, leak zone and valves to close, alerts, charts), Vannes & isolement (valve plan per alert, valves ticked as closed, work order from the plan), Stations (cards + station page with normal band), Interventions (assigned / on site / done board, SMN notifications), Huawei Cloud (which services are live). Sidebar drop gauge = network health (`/api/health/network`). Floating assistant (MaaS or offline). |
 | `firmware/` | ESP32 station sketch (Wi-Fi + MQTT to IoTDA) |
 | `infra/` | Dockerfile, compose, Terraform for Huawei Cloud, IoTDA product model and setup |
 | `docs/` | This file, migration guide, checkpoints, measured metrics, development log |
-| `tests/` | AI (`test_ltown_ai.py`), service (`test_ltown_service.py`), API, agent and system checkpoints (CP3-CP5) |
+| `tests/` | AI (`test_ltown_ai.py`), service (`test_ltown_service.py`), API, agent and system checkpoints (CP3-CP5), incident agent (`test_incident_agent.py`) |
 
 ## The pipeline (`ai/ltown.py`)
 
@@ -63,6 +63,23 @@ A silent station is listed as missing and does not stop the others.
 Station placement (`ai/placement.py`) uses the leak signatures: greedy maximum coverage,
 then a second station on leaks seen by only one, since two are needed to locate. Training uses it to rank
 the 33 installed BattLeDIM sensors by how many leak positions they see.
+
+## Incident agent (`agents/incident.py`)
+
+Sense -> decide -> act with approval -> check the result. A new leak alert starts it in a thread (ingestion stays fast).
+1. **Verify.** Four deterministic checks, each written with its result: health of the 3 nearest stations (sensor fault,
+   stale, low battery), recent operations (pump flow and tank level vs the day before, a recent `operational_change`
+   alert), the nearest stations agree (mean pressure change), past alerts within 300 m and how they ended.
+   Decision: any doubt on the sensors -> **lower**, an unexplained point -> **hold**, else **raise**. The MaaS LLM, when
+   configured, only words the explanation; offline a French template does it.
+2. **Propose.** Location, size, valve plan, work order text and team SMS go to the dashboard as an incident card
+   (live event `incident`): Approuver / Modifier / Rejeter. Nothing is sent before approval
+   (`POST /api/alerts/{id}/incident`). A rejection can be recorded as a false alarm.
+3. **Follow up.** A loop started with the API (every 60 s) reminds the team when the work order waits, escalates to the
+   supervisor (SMN, subject "ESCALADE"), and after "done" compares the pressure at the nearest stations with the level
+   before the leak: recovered -> incident closed, not recovered after 4 frames -> alert reopened.
+
+The state and timeline live in `alert.details["incident"]` (no schema change). The chat reads it with `get_incident`.
 
 ## Design rules we follow
 

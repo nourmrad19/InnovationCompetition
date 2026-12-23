@@ -21,22 +21,23 @@ PRIO_FR = {"critical": "CRITIQUE", "high": "HAUTE", "medium": "MOYENNE", "info":
            "maintenance": "MAINTENANCE", "ignore": "IGNOREE"}
 
 
-def format_alert(alert: dict) -> tuple[str, str]:
-    """French text: the SMS goes to Tunisian field teams."""
+def format_alert(alert: dict, prefix: str = "", extra: str = "") -> tuple[str, str]:
+    """French text: the SMS goes to Tunisian field teams. `prefix` marks the subject (RAPPEL, ESCALADE...),
+    `extra` is added at the end of the message."""
     d = alert.get("details", {})
     cands = ", ".join(c["node"] for c in d.get("candidates", [])[:3]) or "n/d"
     subject = (f"[SABIL] {PRIO_FR.get(alert['priority'], alert['priority'].upper())} - "
                f"{CLS_FR.get(alert['cls'], alert['cls'])} secteur {alert['district']}")
     body = (f"{subject}\nConfiance {alert['confidence']:.0%}. Variation de debit {d.get('flow_change_pct', 0)} %, "
             f"de pression {d.get('pressure_change_m', 0)} m.\nTroncons les plus probables : noeuds {cands}.\n"
-            f"Alerte n°{alert['id']} sur le tableau de bord.")
+            f"Alerte n°{alert['id']} sur le tableau de bord." + (f"\n{extra}" if extra else ""))
+    if prefix:
+        subject, body = subject.replace("] ", f"] {prefix}", 1), body.replace("] ", f"] {prefix}", 1)
     return subject, body
 
 
-def send(alert: dict, prefix: str = "") -> None:
-    subject, body = format_alert(alert)
-    if prefix:
-        subject, body = subject.replace("] ", f"] {prefix}", 1), body.replace("] ", f"] {prefix}", 1)
+def send(alert: dict, prefix: str = "", extra: str = "") -> None:
+    subject, body = format_alert(alert, prefix, extra)
     SENT.append({"alert_id": alert["id"], "subject": subject, "priority": alert.get("priority"),
                  "channel": "smn" if settings.notify_mode == "smn" else "console",
                  "at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")})

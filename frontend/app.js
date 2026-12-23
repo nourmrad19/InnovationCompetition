@@ -229,12 +229,13 @@ async function loadAlerts() {
         <button data-v="confirmed">Confirmer</button><button data-v="false_alarm">Fausse alerte</button>
         <button data-v="resolved">Résolue</button>
         ${lead ? `<button data-iso="${esc(lead.node)}" class="primary">Isoler</button>` : ""}<button data-zone="1">Détails</button>
-        <button data-ask="1">Expliquer</button></div>`;
+        <button data-ask="1">Expliquer</button>${a.details.incident ? '<button data-inc="1">Agent</button>' : ""}</div>`;
     li.onclick = (e) => {
       const b = e.target.closest("button");
       if (b?.dataset.v) return post(`/api/alerts/${a.id}/feedback`, {verdict:b.dataset.v}).then(refresh);
       if (b?.dataset.iso) { drawCandidates(maps.sup, a); return showIsolation(b.dataset.iso); }
       if (b?.dataset.zone) return openZone(a.id);
+      if (b?.dataset.inc) return openIncident(a);
       if (b?.dataset.ask) { openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
       selected = a.id; drawCandidates(maps.sup, a); clearIso(maps.sup); loadAlerts();
     };
@@ -450,7 +451,10 @@ $("alarm-mute").onclick = stopSiren;
 $("alarm-close").onclick = () => { stopSiren(); $("alarm").classList.add("hidden"); };
 
 function onLiveEvent(ev) {
-  if (ev.type === "alert" && ev.siren) showAlarm(ev);
+  if (ev.type === "incident") {
+    if (["proposed", "reopened"].includes(ev.incident.status) || incId === ev.alert.id) openIncident(ev.alert);
+    refresh();
+  } else if (ev.type === "alert" && ev.siren) showAlarm(ev);
   else if (ev.type === "alert") refresh();
 }
 
@@ -474,7 +478,7 @@ function connectStream() {
     if (lastSeq == null || last < lastSeq) lastSeq = last;        // first connection, or the API restarted
     streamOk = true;
   });
-  es.addEventListener("alert", e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
+  ["alert", "incident"].forEach(t => es.addEventListener(t, e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); }));
   es.onerror = () => { es.close(); streamOk = false; setTimeout(connectStream, 3000); };
 }
 async function pollEvents() {         // fallback when the browser or a proxy blocks SSE
@@ -610,7 +614,51 @@ async function openZone(id) {
 }
 function closeZone() { $("zone").classList.add("hidden"); zoneId = null; }
 $("zone").onclick = (e) => { if (e.target.id === "zone") closeZone(); };
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); stopSiren(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); closeIncident(); stopSiren(); } });
+
+// ---------------------------------------------------------------- incident card: the agent verifies, proposes, acts after approval, follows up
+const DECISION = {raise:"Escalader", hold:"Attendre", lower:"Abaisser"};
+const EFFECT = {raise:"✔", ok:"✔", hold:"⚠", lower:"✖"};
+const INC = {proposed:"Proposé", approved:"Approuvé", rejected:"Rejeté", reopened:"Rouvert", closed:"Clos"};
+let incId = null;
+
+function openIncident(a) {
+  const inc = a.details.incident, p = inc.plan, open = ["proposed", "reopened"].includes(inc.status);
+  incId = a.id;
+  $("inc").classList.remove("hidden");
+  $("i-head").className = "zone-head " + a.priority;
+  $("i-head").innerHTML = `<svg class="ic big"><use href="#i-bell"/></svg>
+    <div><div class="z-kicker">Agent SABIL · alerte n°${a.id} · ${INC[inc.status]}</div>
+      <h2>${CLS[a.cls] || a.cls}${p.node ? ` · nœud ${esc(p.node)}` : ""}</h2></div>
+    <button id="i-close" class="ghost">✕</button>`;
+  $("i-close").onclick = closeIncident;
+  $("i-body").innerHTML = `
+    <section><h3>Vérifications</h3><ul class="plain checks">${inc.checks.map(c => `<li><span class="e ${c.effect}">${EFFECT[c.effect]}</span>
+      <div><b>${esc(c.check)}</b> <span class="small">${esc(c.result)}</span></div></li>`).join("")}</ul>
+      <p><span class="tag d-${inc.decision}">${DECISION[inc.decision]}</span> ${esc(inc.why)}</p></section>
+    <section><h3>Plan proposé</h3>
+      ${p.node ? `<p class="small">Fuite ~${num(p.size_m3h, 0)} m³/h au nœud <b>${esc(p.node)}</b> · fermer les conduites <b>${p.close_pipes.map(esc).join(", ")}</b></p>` : ""}
+      <label class="fld">Ordre de travail<textarea id="i-text" ${open ? "" : "disabled"}>${esc(p.work_order_text)}</textarea></label>
+      <p class="small muted">SMS à l'équipe : ${esc(p.sms)}</p></section>
+    <section><h3>Suivi</h3><ul class="plain small">${inc.timeline.map(e => `<li>${fmtTs(e.at)} · ${esc(e.text)}</li>`).join("")}</ul></section>
+    ${open ? `<div class="zactions"><button data-i="reject">Rejeter</button>
+      <button data-i="edit" title="Envoyer l'ordre avec le texte modifié">Modifier</button>
+      <button data-i="approve" class="primary">Approuver</button></div><p id="i-msg" class="small"></p>` : ""}`;
+  $("i-body").querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {
+    const body = {action:b.dataset.i, text:$("i-text").value};
+    if (body.action === "reject") {
+      body.reason = prompt("Motif du rejet ?");
+      if (body.reason == null) return;
+      body.false_alarm = confirm("Enregistrer comme fausse alerte ?");
+    }
+    const r = await post(`/api/alerts/${a.id}/incident`, body);
+    if (r.detail) { $("i-msg").textContent = typeof r.detail === "string" ? r.detail : "Requête refusée."; return; }
+    openIncident({...a, details:{...a.details, incident:r}});
+    refresh();
+  });
+}
+function closeIncident() { $("inc").classList.add("hidden"); incId = null; }
+$("inc").onclick = (e) => { if (e.target.id === "inc") closeIncident(); };
 
 // ---------------------------------------------------------------- refresh loop
 async function refresh() {

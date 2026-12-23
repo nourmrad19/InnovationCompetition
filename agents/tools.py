@@ -62,6 +62,13 @@ def record_feedback(alert_id: int, verdict: str) -> dict:
     return get_service().feedback(int(alert_id), verdict)
 
 
+def get_incident(alert_id: int) -> dict:
+    a = get_service().alert(int(alert_id))
+    if not a:
+        return {"error": f"alert {alert_id} not found"}
+    return a["details"].get("incident") or {"error": f"the incident agent did not handle alert {alert_id}"}
+
+
 def station_health() -> list[dict]:
     from middleware.app import stations
     return stations()
@@ -81,9 +88,11 @@ REGISTRY = {
     "record_feedback": (record_feedback, "Record the operator's verdict on an alert (used to retrain the AI).",
                         {"alert_id": {"type": "integer"},
                          "verdict": {"type": "string", "enum": ["confirmed", "false_alarm", "resolved"]}}),
+    "get_incident": (get_incident, "What the incident agent did for an alert: checks, decision and why, proposed plan, "
+                                   "operator answer, follow-up timeline.", {"alert_id": {"type": "integer"}}),
     "station_health": (station_health, "Latest value, battery and radio signal of every station.", {}),
 }
-REQUIRED = {"explain_alert": ["alert_id"], "isolation_plan": ["node"], "create_work_order": ["alert_id"],
+REQUIRED = {"explain_alert": ["alert_id"], "get_incident": ["alert_id"], "isolation_plan": ["node"], "create_work_order": ["alert_id"],
             "record_feedback": ["alert_id", "verdict"]}
 
 

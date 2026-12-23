@@ -240,6 +240,9 @@ class AquaLeakService:
             if notify_it:
                 notify.send(as_dict(a))
                 self._push(as_dict(a), why)
+                if a.cls in LEAKS and not a.details.get("incident"):     # the incident agent verifies and proposes a plan
+                    from agents import incident
+                    threading.Thread(target=incident.respond, args=(a.id, self), daemon=True).start()
             return as_dict(a)
 
     def _known_leak(self, s, district: str, ev: dict, own: Alert | None) -> dict | None:
@@ -312,21 +315,22 @@ class AquaLeakService:
         if sensor and mon is not None and a.closed_at:
             mon.sensor_repaired(sensor)
 
+    def instructions(self, a: dict) -> str:
+        """Default work order text: where to go and which pipes to close."""
+        cands = a["details"].get("candidates") or []
+        if not cands:
+            return f"Vérifier l'événement '{a['cls']}' dans le secteur {a['district']}."
+        iso = self.isolate(cands[0]["node"])
+        return (f"Aller au nœud {cands[0]['node']} (puis {', '.join(c['node'] for c in cands[1:])}). "
+                f"Pour isoler : fermer les conduites {', '.join(iso['close_pipes'])}. "
+                f"Confirmer à la tige d'écoute avant de creuser.")
+
     def create_work_order(self, alert_id: int, team: str = "Team A", instructions: str = "") -> dict:
         with session() as s:
             a = s.get(Alert, alert_id)
             if not a:
                 raise KeyError(alert_id)
-            if not instructions:
-                cands = a.details.get("candidates") or []
-                if cands:
-                    iso = self.isolate(cands[0]["node"])
-                    instructions = (f"Aller au nœud {cands[0]['node']} (puis {', '.join(c['node'] for c in cands[1:])}). "
-                                    f"Pour isoler : fermer les conduites {', '.join(iso['close_pipes'])}. "
-                                    f"Confirmer à la tige d'écoute avant de creuser.")
-                else:
-                    instructions = f"Vérifier l'événement '{a.cls}' dans le secteur {a.district}."
-            w = WorkOrder(alert_id=alert_id, team=team, instructions=instructions)
+            w = WorkOrder(alert_id=alert_id, team=team, instructions=instructions or self.instructions(as_dict(a)))
             s.add(w)
             if a.status == "open":
                 a.status = "confirmed"

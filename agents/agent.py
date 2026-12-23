@@ -117,6 +117,15 @@ class OpsAgent:
                               "fr": f"Ordre de travail n°{w['id']} créé pour l'alerte n°{aid} ({w['team']}). {w['instructions']}",
                               "ar": f"تم إنشاء أمر العمل رقم {w['id']} للتنبيه رقم {aid}."}[lang], trace)
 
+        if re.search(r"incident|vérif|verif|check", m):
+            aid = int(num.group(1)) if num else latest_alert_id()
+            inc = use("get_incident", alert_id=aid) if aid else {"error": "no alert"}
+            if "error" in inc:
+                return self._out({"en": "The incident agent has not handled this alert.", "fr": "L'agent d'incident n'a pas traité cette alerte.",
+                                  "ar": "لم يعالج وكيل الحوادث هذا التنبيه."}[lang], trace)
+            steps = " ".join(f"{e['at'][11:16]} {e['text']}." for e in inc["timeline"])
+            return self._out(f"{inc['why']} [{inc['status']}] {steps}", trace)
+
         if re.search(r"why|explain|pourquoi|expli|détail|لماذا", m) or (num and "alert" in m):
             aid = int(num.group(1)) if num else latest_alert_id()
             if not aid:

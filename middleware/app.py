@@ -4,22 +4,32 @@ On Huawei Cloud the same container runs on ECS (or CCE); only .env changes.
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 import asyncio
 import json
+import threading
 
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from agents import incident
 from middleware import events, iot, notify
 from middleware.cache import cache
 from middleware.service import get_service
 
-app = FastAPI(title="SABIL API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_):
+    threading.Thread(target=incident.follow_up_loop, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="SABIL API", version="0.1.0", lifespan=lifespan)
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 
 
@@ -44,6 +54,13 @@ class WorkOrderIn(BaseModel):
 
 class WorkOrderUpdate(BaseModel):
     status: str = Field(pattern="^(assigned|on_site|done)$")
+
+
+class IncidentIn(BaseModel):
+    action: str = Field(pattern="^(approve|edit|reject)$")
+    text: str = ""
+    reason: str = ""
+    false_alarm: bool = False
 
 
 class ChatIn(BaseModel):
@@ -156,6 +173,17 @@ def feedback(alert_id: int, fb: Feedback):
         return get_service().feedback(alert_id, fb.verdict)
     except KeyError:
         raise HTTPException(404, "alert not found")
+
+
+@app.post("/api/alerts/{alert_id}/incident")
+def incident_decision(alert_id: int, d: IncidentIn):
+    """Operator answer to the incident card proposed by the agent."""
+    try:
+        return incident.decide(alert_id, d.action, d.text, d.reason, d.false_alarm)
+    except KeyError:
+        raise HTTPException(404, "no incident for this alert")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
 
 
 @app.get("/api/isolate/{node}")
