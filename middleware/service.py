@@ -19,7 +19,7 @@ from middleware.settings import settings
 
 RANK = {"ignore": 0, "info": 1, "maintenance": 2, "medium": 3, "high": 4, "critical": 5}
 BASELINE_AWARENESS_H = 72    # report: without monitoring a leak is typically found after days
-WO_STATUSES = ("assigned", "on_site", "done")
+WO_STATUSES = ("assigned", "en_route", "on_site", "done")
 LEAKS = ("burst", "growing_leak", "background_leak")
 STALE_S = 2 * 3600          # no reading for 2 h (4 slots) -> station flagged
 LOW_BATTERY_V = 3.5

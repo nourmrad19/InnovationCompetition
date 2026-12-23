@@ -12,7 +12,8 @@ const PRIO = {critical:"Critique", high:"Haute", medium:"Moyenne", info:"Informa
 const STATUS = {open:"Ouverte", confirmed:"Confirmée", false_alarm:"Fausse alerte", resolved:"Résolue", closed:"Clôturée"};
 const ST = {ok:"OK", no_data:"Pas de données", stale:"Silencieuse", low_battery:"Batterie faible",
   weak_signal:"Signal faible", sensor_fault:"Capteur en panne"};
-const TITLES = {sup:"Supervision", valves:"Vannes & isolement", stations:"Stations", wo:"Interventions", cloud:"Huawei Cloud"};
+const TITLES = {sup:"Supervision", valves:"Vannes & isolement", stations:"Stations", wo:"Interventions", teams:"Équipes",
+  residents:"SMS habitants", cloud:"Huawei Cloud"};
 const KIND = {Pipe:"Conduite", Valve:"Vanne régulatrice", Pump:"Pompe"};
 const big = () => net.nodes.length > 100;          // L-Town: 782 nodes, 33 stations
 const LEAKS = ["burst", "growing_leak", "background_leak"];
@@ -42,15 +43,14 @@ function go(t) {
   tab = t;
   document.querySelectorAll(".nav button").forEach(x => x.classList.toggle("on", x.dataset.tab === t));
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x.id === "tab-" + t));
-  $("page-title").textContent = TITLES[t];
-  setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize());
+    setTimeout(() => { Object.values(maps).forEach(m => m.map.invalidateSize()); Object.values(charts).forEach(c => c.resize());
     if (t === "valves" && !vPlan) maps.valves.fit(); }, 30);
   refresh();
 }
 
 // ---------------------------------------------------------------- maps
 function baseMap(el) {
-  const map = L.map(el, {zoomControl:true, attributionControl:true, renderer:L.canvas({tolerance:5})});
+  const map = L.map(el, {zoomControl:true, attributionControl:true, renderer:L.canvas({tolerance:5}), zoomSnap:0.25});
   // OpenStreetMap tiles, washed out in CSS (.tiles-soft) to match the SABIL colours; no API key needed
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     {maxZoom:19, className:"tiles-soft", attribution:"© OpenStreetMap"}).addTo(map);
@@ -69,8 +69,6 @@ function baseMap(el) {
 
 async function initMaps() {
   net = await get("/api/network");
-  $("district").textContent = net.district;
-  $("map-note").textContent = net.note;
   pos = Object.fromEntries(net.nodes.map(n => [n.id, [n.lat, n.lon]]));
   pipesById = Object.fromEntries(net.pipes.map(p => [p.id, p]));
   nodeIds = net.nodes.filter(n => n.type === "Junction").map(n => n.id);
@@ -91,7 +89,8 @@ async function initMaps() {
 
 function drawCandidates(m, a) {
   m.cands.clearLayers();
-  const cands = a?.details.candidates || [];
+  // skip nodes that are not on this map (e.g. alerts left in the database from another network)
+  const cands = (a?.details.candidates || []).filter(c => pos[c.node]);
   cands.forEach((c, i) => L.circle(pos[c.node], {radius:170 - i * 40, color:PRIO_COL[a.priority] || "#d63031",
     weight:2, fillOpacity:.22 - i * .06}).bindTooltip(`n°${i + 1} · nœud ${c.node} · ${(c.score * 100).toFixed(0)} % · ~${c.est_size_m3h} m³/h
     <br><b>Cliquer pour le détail de la zone</b>`)
@@ -105,11 +104,11 @@ function drawCandidates(m, a) {
 
 function drawIso(m, iso, closed = null) {
   m.iso.clearLayers();
-  iso.close_pipes.forEach(pid => { const p = pipesById[pid]; if (!p) return;
+  iso.close_pipes.forEach(pid => { const p = pipesById[pid]; if (!p || !pos[p.from] || !pos[p.to]) return;
     const done = closed?.has(pid);
     L.polyline([pos[p.from], pos[p.to]], {color:done ? BRAND.deep : "#d63031", weight:8, opacity:.85, dashArray:done ? null : "7 7"})
       .bindTooltip(`Vanne / conduite ${pid}${done ? " : fermée" : " : à fermer"}`).addTo(m.iso); });
-  iso.nodes_without_water.forEach(n => L.circleMarker(pos[n], {radius:6, color:"#5b6b7a", fillColor:"#b8c3cc", fillOpacity:.95, weight:1.5})
+  iso.nodes_without_water.filter(n => pos[n]).forEach(n => L.circleMarker(pos[n], {radius:6, color:"#5b6b7a", fillColor:"#b8c3cc", fillOpacity:.95, weight:1.5})
     .bindTooltip(`Nœud ${n} : sans eau pendant l'isolement`).addTo(m.iso));
 }
 
@@ -190,13 +189,12 @@ async function loadKpis() {
   $("h-fill").setAttribute("y", y); $("h-wave").setAttribute("transform", `translate(0 ${y - 4})`);
   $("h-score").textContent = h.score;
   $("h-level").innerHTML = `<span class="lvl ${h.level}">${h.level}</span>`;
-  $("h-reasons").innerHTML = h.reasons.slice(0, 3).map(r => `<li>${esc(r)}</li>`).join("") || "<li>Aucun problème détecté</li>";
+  $("h-reasons").textContent = h.reasons[0] || "Aucun problème détecté";
+  $("health-card").title = h.reasons.join("\n") || "Aucun problème détecté";
 }
 
 async function loadSystem() {
   const s = await get("/api/system");
-  $("cloud-chips").innerHTML = s.services.map(x =>
-    `<span class="chip ${x.cloud ? "on" : ""}" title="${esc(x.role)} : ${esc(x.detail)}">${esc(x.short || x.name)}</span>`).join("");
   const on = Object.fromEntries(s.services.map(x => [x.id, x.cloud]));
   document.querySelectorAll(".flow .hw").forEach(e => e.classList.toggle("on", !!on[e.dataset.svc]));
   $("cloud-grid").innerHTML = s.services.map(x => `<div class="svc ${x.cloud ? "on" : ""}">
@@ -228,14 +226,15 @@ async function loadAlerts() {
       <div class="actions">
         <button data-v="confirmed">Confirmer</button><button data-v="false_alarm">Fausse alerte</button>
         <button data-v="resolved">Résolue</button>
-        ${lead ? `<button data-iso="${esc(lead.node)}" class="primary">Isoler</button>` : ""}<button data-zone="1">Détails</button>
-        <button data-ask="1">Expliquer</button>${a.details.incident ? '<button data-inc="1">Agent</button>' : ""}</div>`;
+        ${lead && ["open", "confirmed"].includes(a.status) ? `<button data-team="1" class="primary">Envoyer une équipe</button>` : ""}
+        ${lead ? `<button data-iso="${esc(lead.node)}">Isoler</button>` : ""}<button data-zone="1">Détails</button>
+        <button data-ask="1">Expliquer</button></div>`;
     li.onclick = (e) => {
       const b = e.target.closest("button");
       if (b?.dataset.v) return post(`/api/alerts/${a.id}/feedback`, {verdict:b.dataset.v}).then(refresh);
       if (b?.dataset.iso) { drawCandidates(maps.sup, a); return showIsolation(b.dataset.iso); }
       if (b?.dataset.zone) return openZone(a.id);
-      if (b?.dataset.inc) return openIncident(a);
+      if (b?.dataset.team) return openTeams(a);
       if (b?.dataset.ask) { openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
       selected = a.id; drawCandidates(maps.sup, a); clearIso(maps.sup); loadAlerts();
     };
@@ -337,19 +336,17 @@ async function loadWorkOrders() {
   $("k-wo").textContent = active;
   $("nav-wo").textContent = active; $("nav-wo").classList.toggle("hidden", !active);
   if (tab !== "wo") return;
-  for (const col of ["assigned", "on_site", "done"]) {
+  for (const col of ["assigned", "en_route", "on_site", "done"]) {
     const list = wos.filter(w => w.status === col);
     $("wo-" + col).innerHTML = list.length ? list.map(w => `<div class="woc ${w.alert?.priority || ""}">
       <div class="row"><b>OT n°${w.id}</b><span class="tag p-${w.alert?.priority}">${PRIO[w.alert?.priority] || ""}</span></div>
       <div class="small">${w.alert ? CLS[w.alert.cls] || w.alert.cls : ""} · alerte n°${w.alert_id}</div>
       <div class="small muted">${esc(w.team)} · ${fmtTs(w.created_at)}</div>
       <p class="small">${esc(w.instructions)}</p>
-      <div class="actions">${col === "assigned" ? `<button data-id="${w.id}" data-s="on_site">Sur place →</button>` : ""}
-        ${col !== "done" ? `<button data-id="${w.id}" data-s="done" class="primary">Terminé ✓</button>` : ""}</div></div>`).join("")
+      <div class="actions"><button data-follow="${w.id}" class="${col === "done" ? "" : "primary"}">${col === "done" ? "Voir la mission" : "Suivre la mission"}</button></div></div>`).join("")
       : '<p class="muted small">-</p>';
   }
-  document.querySelectorAll(".board button[data-s]").forEach(b => b.onclick = () =>
-    send("PATCH", `/api/workorders/${b.dataset.id}`, {status:b.dataset.s}).then(refresh));
+  document.querySelectorAll(".board button[data-follow]").forEach(b => b.onclick = () => openMission(+b.dataset.follow));
 }
 
 async function loadNotifications() {
@@ -392,12 +389,6 @@ function setSirenBtn() {
   $("siren-btn").className = "siren-btn " + (sirenOn ? "on" : "off");
   $("siren-btn").textContent = sirenOn ? "🔔 Sirène activée" : "🔇 Sirène coupée";
 }
-$("siren-test").onclick = () => {
-  if (!sirenOn) $("siren-btn").click();
-  showAlarm({siren:"burst", why:"test", alert:{id:0, cls:"burst", priority:"critical", confidence:.9,
-    opened_at:new Date().toISOString().slice(0, 19), details:{candidates:[{node:net?.stations[0] ?? "21", est_size_m3h:net && big() ? 25 : 450}]}}});
-  $("alarm-title").textContent = "TEST DE LA SIRÈNE";
-};
 $("siren-btn").onclick = () => {
   sirenOn = !sirenOn;
   try { localStorage.setItem("sabil-siren", sirenOn ? "1" : "0"); } catch (e) {}
@@ -451,11 +442,9 @@ $("alarm-mute").onclick = stopSiren;
 $("alarm-close").onclick = () => { stopSiren(); $("alarm").classList.add("hidden"); };
 
 function onLiveEvent(ev) {
-  if (ev.type === "incident") {
-    if (["proposed", "reopened"].includes(ev.incident.status) || incId === ev.alert.id) openIncident(ev.alert);
-    refresh();
-  } else if (ev.type === "alert" && ev.siren) showAlarm(ev);
+  if (ev.type === "alert" && ev.siren) showAlarm(ev);
   else if (ev.type === "alert") refresh();
+  if (ev.type === "mission") { refresh(); if (missionId === ev.work_order_id) loadMission(); }
 }
 
 let lastSeq = null, streamOk = false, knownAlerts = null, alarmed = new Set();
@@ -478,7 +467,8 @@ function connectStream() {
     if (lastSeq == null || last < lastSeq) lastSeq = last;        // first connection, or the API restarted
     streamOk = true;
   });
-  ["alert", "incident"].forEach(t => es.addEventListener(t, e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); }));
+  for (const k of ["alert", "mission", "residents_sms"])
+    es.addEventListener(k, e => { const ev = JSON.parse(e.data); lastSeq = ev.seq; onLiveEvent(ev); });
   es.onerror = () => { es.close(); streamOk = false; setTimeout(connectStream, 3000); };
 }
 async function pollEvents() {         // fallback when the browser or a proxy blocks SSE
@@ -576,8 +566,9 @@ async function openZone(id) {
 
     <div class="zactions">
       ${a.status === "open" ? '<button data-za="confirm">Confirmer la fuite</button><button data-za="false">Fausse alerte</button>' : ""}
-      ${c.isolation ? '<button data-za="valves" class="primary">Préparer la manœuvre des vannes</button>' : ""}
-      <button data-za="wo">Créer un ordre de travail</button>
+      ${c.isolation ? '<button data-za="valves">Préparer la manœuvre des vannes</button>' : ""}
+      ${c.leak.node && ["open", "confirmed"].includes(a.status) ? '<button data-za="team" class="primary">Envoyer une équipe</button>' : ""}
+      ${c.isolation ? '<button data-za="sms">Prévenir les habitants (SMS)</button>' : ""}
       <button data-za="ask">Expliquer (assistant)</button>
       <button data-za="map">Voir sur la carte</button>
     </div>`;
@@ -605,7 +596,8 @@ async function openZone(id) {
     const k = b.dataset.za;
     if (k === "confirm") await post(`/api/alerts/${a.id}/feedback`, {verdict:"confirmed"});
     if (k === "false") await post(`/api/alerts/${a.id}/feedback`, {verdict:"false_alarm"});
-    if (k === "wo") { const w = await post("/api/workorders", {alert_id:a.id}); b.textContent = `Ordre de travail n°${w.id} créé ✓`; b.disabled = true; refresh(); return; }
+    if (k === "team") { closeZone(); return openTeams(a); }
+    if (k === "sms") { closeZone(); return openSms(a.id); }
     if (k === "valves") { closeZone(); go("valves"); $("v-alert").value = a.id; return lead && pickNode(lead.node); }
     if (k === "ask") { closeZone(); openChat(); return ask(`pourquoi l'alerte ${a.id} a-t-elle été levée ?`); }
     if (k === "map") { closeZone(); go("sup"); return lead && setTimeout(() => maps.sup.map.setView(pos[lead.node], 16), 60); }
@@ -614,56 +606,262 @@ async function openZone(id) {
 }
 function closeZone() { $("zone").classList.add("hidden"); zoneId = null; }
 $("zone").onclick = (e) => { if (e.target.id === "zone") closeZone(); };
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); closeIncident(); stopSiren(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeZone(); stopSiren(); closeModals(); } });
 
-// ---------------------------------------------------------------- incident card: the agent verifies, proposes, acts after approval, follows up
-const DECISION = {raise:"Escalader", hold:"Attendre", lower:"Abaisser"};
-const EFFECT = {raise:"✔", ok:"✔", hold:"⚠", lower:"✖"};
-const INC = {proposed:"Proposé", approved:"Approuvé", rejected:"Rejeté", reopened:"Rouvert", closed:"Clos"};
-let incId = null;
+// ---------------------------------------------------------------- field: team, mission, residents SMS
+const MS = {assigned:"Assignée", en_route:"En route", on_site:"Sur place", done:"Terminée"};
+const MS_ORDER = ["assigned", "en_route", "on_site", "done"];
+const EV = {assigned:"Équipe envoyée", link_sms:"Lien de mission au technicien", en_route:"Départ", on_site:"Arrivée sur place",
+  done:"Mission terminée", residents_sms:"SMS aux habitants"};
+const km = (m) => m == null ? "-" : m >= 1000 ? num(m / 1000, 1) + " km" : int(m) + " m";
+let missionId = null, missionTimer = null, missionEvery = 0, live = null, smsAlert = null;
 
-function openIncident(a) {
-  const inc = a.details.incident, p = inc.plan, open = ["proposed", "reopened"].includes(inc.status);
-  incId = a.id;
-  $("inc").classList.remove("hidden");
-  $("i-head").className = "zone-head " + a.priority;
-  $("i-head").innerHTML = `<svg class="ic big"><use href="#i-bell"/></svg>
-    <div><div class="z-kicker">Agent SABIL · alerte n°${a.id} · ${INC[inc.status]}</div>
-      <h2>${CLS[a.cls] || a.cls}${p.node ? ` · nœud ${esc(p.node)}` : ""}</h2></div>
-    <button id="i-close" class="ghost">✕</button>`;
-  $("i-close").onclick = closeIncident;
-  $("i-body").innerHTML = `
-    <section><h3>Vérifications</h3><ul class="plain checks">${inc.checks.map(c => `<li><span class="e ${c.effect}">${EFFECT[c.effect]}</span>
-      <div><b>${esc(c.check)}</b> <span class="small">${esc(c.result)}</span></div></li>`).join("")}</ul>
-      <p><span class="tag d-${inc.decision}">${DECISION[inc.decision]}</span> ${esc(inc.why)}</p></section>
-    <section><h3>Plan proposé</h3>
-      ${p.node ? `<p class="small">Fuite ~${num(p.size_m3h, 0)} m³/h au nœud <b>${esc(p.node)}</b> · fermer les conduites <b>${p.close_pipes.map(esc).join(", ")}</b></p>` : ""}
-      <label class="fld">Ordre de travail<textarea id="i-text" ${open ? "" : "disabled"}>${esc(p.work_order_text)}</textarea></label>
-      <p class="small muted">SMS à l'équipe : ${esc(p.sms)}</p></section>
-    <section><h3>Suivi</h3><ul class="plain small">${inc.timeline.map(e => `<li>${fmtTs(e.at)} · ${esc(e.text)}</li>`).join("")}</ul></section>
-    ${open ? `<div class="zactions"><button data-i="reject">Rejeter</button>
-      <button data-i="edit" title="Envoyer l'ordre avec le texte modifié">Modifier</button>
-      <button data-i="approve" class="primary">Approuver</button></div><p id="i-msg" class="small"></p>` : ""}`;
-  $("i-body").querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {
-    const body = {action:b.dataset.i, text:$("i-text").value};
-    if (body.action === "reject") {
-      body.reason = prompt("Motif du rejet ?");
-      if (body.reason == null) return;
-      body.false_alarm = confirm("Enregistrer comme fausse alerte ?");
-    }
-    const r = await post(`/api/alerts/${a.id}/incident`, body);
-    if (r.detail) { $("i-msg").textContent = typeof r.detail === "string" ? r.detail : "Requête refusée."; return; }
-    openIncident({...a, details:{...a.details, incident:r}});
+function smsLine(sms, team) {
+  if (!sms) return '<p class="small muted">-</p>';
+  const text = sms.text ? `<div class="sms-bubble">${esc(sms.text)}</div>` : "";
+  if (sms.reason === "no_phone") return `<div class="note warn">Aucun numéro pour ${esc(team.name)} : le SMS n'est pas parti.
+    Ajoutez le numéro du chef d'équipe dans <code>data/teams.csv</code>, puis renvoyez une équipe.
+    Pour tester : <a href="${esc(sms.url)}" target="_blank" rel="noopener">ouvrir la page du technicien</a>.</div>${text}`;
+  if (sms.sent) return `<div class="note ok">SMS envoyé au ${esc(sms.to)} à ${fmtTs(sms.at).slice(11)} (Huawei Message &amp; SMS) :</div>${text}`;
+  if (sms.reason === "local") return `<div class="note">SMS préparé pour le ${esc(sms.to)}. Il partira réellement quand
+    Huawei Message &amp; SMS sera configuré (en local, il est écrit dans le terminal du serveur). Pour tester :
+    <a href="${esc(sms.url)}" target="_blank" rel="noopener">ouvrir la page du technicien</a>.</div>${text}`;
+  return `<div class="note warn">Échec de l'envoi du SMS au ${esc(sms.to)}. Vérifiez la configuration Message &amp; SMS.</div>${text}`;
+}
+
+function closeModals() {
+  ["team-modal", "mission-modal", "sms-modal"].forEach(id => $(id).classList.add("hidden"));
+  missionId = null; clearInterval(missionTimer);
+}
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => { $(b.dataset.close).classList.add("hidden");
+  if (b.dataset.close === "mission-modal") { missionId = null; clearInterval(missionTimer); } });
+["team-modal", "mission-modal", "sms-modal"].forEach(id => $(id).addEventListener("click", e => {
+  if (e.target.id === id) { $(id).classList.add("hidden"); if (id === "mission-modal") { missionId = null; clearInterval(missionTimer); } } }));
+
+// 1. choose the team
+async function openTeams(a) {
+  const lead = (a.details.candidates || [])[0];
+  $("tm-kicker").textContent = `Alerte n°${a.id} · ${CLS[a.cls] || a.cls} · nœud ${lead?.node || "-"}`;
+  $("team-modal").classList.remove("hidden");
+  $("tm-body").innerHTML = '<p class="muted">Chargement des équipes…</p>';
+  const teams = await get(`/api/teams?alert_id=${a.id}`);
+  $("tm-body").innerHTML = `<p class="small muted">Les équipes libres sont classées de la plus proche à la plus éloignée de la fuite.
+    Le lien de mission est envoyé automatiquement par SMS au numéro du chef d'équipe.</p>
+    <div class="teams">${teams.map((t, i) => `<div class="team ${t.busy ? "busy" : ""}">
+      <div class="row"><b>${esc(t.name)}</b>${t.busy ? `<span class="tag s-open">En mission (OT n°${t.work_order_id} · ${MS[t.mission_status]})</span>`
+        : i === 0 ? '<span class="tag s-resolved">Disponible · la plus proche</span>' : '<span class="tag s-resolved">Disponible</span>'}</div>
+      <div class="small">${esc(t.leader || "-")} · ${esc(t.vehicle || "")}</div>
+      <div class="small ${t.phone ? "" : "warn-txt"}">📱 ${t.phone ? esc(t.phone) : "pas de numéro : le lien de mission ne pourra pas partir par SMS"}</div>
+      <div class="small muted">Base : ${esc(t.base_label || "-")}</div>
+      <div class="tdist"><b>${km(t.distance_m)}</b><span>≈ ${t.eta_min ?? "-"} min</span></div>
+      <button data-team-id="${t.id}" class="${t.busy ? "" : "primary"}" ${t.busy ? "disabled" : ""}>Envoyer cette équipe</button></div>`).join("")}</div>`;
+  $("tm-body").querySelectorAll("button[data-team-id]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Envoi…";
+    const wo = await post("/api/missions", {alert_id:a.id, team_id:+b.dataset.teamId});
+    $("team-modal").classList.add("hidden");
     refresh();
+    openMission(wo.id);
   });
 }
-function closeIncident() { $("inc").classList.add("hidden"); incId = null; }
-$("inc").onclick = (e) => { if (e.target.id === "inc") closeIncident(); };
+
+// 2. follow the mission on Google Maps until the team is on site, then "mission done"
+async function openMission(id) {
+  missionId = id; missionEvery = 0;
+  $("mission-modal").classList.remove("hidden");
+  if (live) live.destroy();
+  live = new LiveMission($("ms-live"));
+  await loadMission();
+  clearInterval(missionTimer); missionTimer = setInterval(loadMission, 5000);
+}
+
+async function loadMission() {
+  if (!missionId) return;
+  const m = await get(`/api/missions/${missionId}`);
+  const w = m.work_order, st = w.status, k = MS_ORDER.indexOf(st), a = m.alert;
+  $("ms-head").className = "zone-head " + (st === "done" ? "ok" : a?.priority || "");
+  $("ms-head").innerHTML = `<svg class="ic big"><use href="#i-wrench"/></svg><div><div class="z-kicker">Ordre de travail n°${w.id} · alerte n°${w.alert_id}
+    · ${CLS[a?.cls] || ""}</div><h2>${esc(m.team.name)} → nœud ${esc(m.leak?.node || "-")}</h2>
+    <div class="small">${MS[st]}${m.position ? " · dernière position GPS " + fmtTs(m.position.at) : " · en attente du GPS du technicien"}</div></div>
+    <button class="ghost" id="ms-close">✕</button>`;
+  $("ms-close").onclick = () => { $("mission-modal").classList.add("hidden"); missionId = null; clearInterval(missionTimer); };
+  live.update(m);                      // the vehicle moves along the road, the road left to drive shrinks
+  const every = st === "en_route" ? 1000 : 5000;
+  if (every !== missionEvery) { missionEvery = every; clearInterval(missionTimer); missionTimer = setInterval(loadMission, every); }
+  $("ms-gdir").href = m.google.directions || "#";
+  $("ms-maphint").textContent = m.road?.source === "osrm" ? "Itinéraire routier (OpenStreetMap / OSRM)" : "Itinéraire le long du réseau";
+  const lastSms = m.notices[0];
+  $("ms-side").innerHTML = `
+    <div class="steps">${MS_ORDER.map((s, i) => `<div class="${i < k ? "done" : i === k ? "on" : ""}">${MS[s]}</div>`).join("")}</div>
+    ${st === "assigned" ? '<div class="note">En attente : le technicien doit appuyer sur « Démarrer la mission » sur son téléphone.</div>' : ""}
+    ${st === "on_site" ? '<div class="note ok">L\'équipe est sur place. Cliquez « Mission terminée » quand la réparation est faite.</div>' : ""}
+    ${st !== "done" && st !== "on_site" ? `<div class="note">Arrivée détectée automatiquement à moins de ${m.arrive_m} m de la fuite.</div>` : ""}
+    <div class="ms-actions">
+      ${st === "on_site" ? '<button class="primary big" data-ms="done">✔ Mission terminée</button>' : ""}
+      ${["assigned", "en_route"].includes(st) ? '<button data-ms="on_site">Marquer l\'équipe sur place</button>' : ""}
+      ${st !== "done" ? `<button data-ms="sms">${lastSms ? "Renvoyer un SMS aux habitants" : "Prévenir les habitants (SMS)"}</button>` : ""}
+    </div>
+    ${lastSms ? `<div class="note">SMS envoyé à ${lastSms.recipients} habitant(s) le ${fmtTs(lastSms.sent_at)} (${lastSms.channel === "msgsms" ? "Huawei Message & SMS" : "mode local"}).</div>` : ""}
+    <h3>Lien de mission du technicien</h3>
+    ${smsLine(m.link_sms, m.team)}
+    <h3>Équipe</h3>
+    <p class="small">${esc(m.team.leader || "-")}${m.team.phone ? ` · <a href="tel:${esc(m.team.phone)}">${esc(m.team.phone)}</a>` : ""} · ${esc(m.team.vehicle || "")}</p>
+    <h3>Historique</h3>
+    <ul class="plain small timeline">${m.events.map(e => `<li><b>${fmtTs(e.at).slice(11)}</b> ${EV[e.kind] || e.kind}${e.note ? " · " + esc(e.note) : ""}</li>`).join("")}</ul>`;
+  $("ms-side").querySelectorAll("button[data-ms]").forEach(b => b.onclick = async () => {
+    const v = b.dataset.ms;
+    if (v === "sms") return openSms(w.alert_id, w.id);
+    if (v === "done" && !confirm("Confirmer que la fuite est réparée et que la mission est terminée ?")) return;
+    await post(`/api/missions/${w.id}/operator-status`, {status:v});
+    refresh(); loadMission();
+  });
+}
+function haversine(a, b) {
+  const r = Math.PI / 180, dLa = (b[0] - a[0]) * r, dLo = (b[1] - a[1]) * r;
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLo / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+
+// 3. SMS to the residents of the zone (Arabic / English)
+const segs = (t) => { const uni = /[^\x00-\x7F]/.test(t); const n = t.length, one = uni ? 70 : 160, part = uni ? 67 : 153;
+  return n <= one ? 1 : Math.ceil(n / part); };
+
+async function openSms(alertId, woId = null) {
+  smsAlert = {alertId, woId};
+  $("sms-modal").classList.remove("hidden");
+  const d = await smsComposer($("sm-body"), alertId, woId);
+  $("sm-kicker").textContent = `Alerte n°${alertId} · ${CLS[d.alert.cls] || d.alert.cls}`;
+}
+
+// the SMS composer, shown in the mission window and in the "SMS habitants · Huawei" tab
+async function smsComposer(box, alertId, woId = null, hours = 4, start = null) {
+  const q = (sel) => box.querySelector(sel);
+  box.innerHTML = '<p class="muted">Calcul de la zone…</p>';
+  const d = await get(`/api/alerts/${alertId}/residents?hours=${hours}${start ? "&start=" + encodeURIComponent(start) : ""}`);
+  const viaHw = d.channel === "msgsms";
+  box.innerHTML = `
+    <div class="zks">
+      <div class="zk"><b>${d.nodes.length}</b><span>nœud(s) dans la zone coupée</span></div>
+      <div class="zk red"><b>${d.residents}</b><span>habitant(s) à prévenir</span></div>
+      <div class="zk"><b>${d.by_lang.ar} / ${d.by_lang.en} / ${d.by_lang.both}</b><span>arabe / anglais / les deux</span></div>
+      <div class="zk"><b>${num(d.isolation?.demand_cut_m3h ?? 0, 1)}</b><span>m³/h coupés pendant les travaux</span></div></div>
+    ${d.residents ? "" : `<div class="note warn">Aucun habitant enregistré pour cette zone (nœuds ${d.nodes.map(esc).join(", ")}).
+      Ajoutez les numéros dans <code>${esc(d.file)}</code> côté serveur (une ligne <code>nœud,téléphone,langue,nom</code>).</div>`}
+    <div class="sm-params"><label class="fld">Début de la coupure<input class="sm-start" value="${esc(d.start)}"></label>
+      <label class="fld">Durée (heures)<input class="sm-hours" type="number" min="0.5" step="0.5" value="${d.hours}"></label>
+      <button data-sm="regen">Mettre à jour le texte</button></div>
+    <label class="fld">Message en arabe <span class="sm-c-ar muted"></span><textarea class="sm-ar" dir="rtl" rows="5">${esc(d.text_ar)}</textarea></label>
+    <label class="fld">Message en anglais <span class="sm-c-en muted"></span><textarea class="sm-en" rows="5">${esc(d.text_en)}</textarea></label>
+    <div class="zactions"><span class="muted small sm-res"></span>
+      <button data-sm="send" class="primary hw-send" ${d.residents ? "" : "disabled"}>
+        <svg class="ic"><use href="#i-sms"/></svg>Envoyer le SMS à ${d.residents} habitant(s) via Huawei Cloud</button></div>
+    ${viaHw ? "" : '<p class="small muted right">Huawei Cloud Message &amp; SMS n\'est pas encore configuré : les SMS sont préparés et écrits dans le terminal du serveur.</p>'}`;
+  const count = () => { q(".sm-c-ar").textContent = `· ${q(".sm-ar").value.length} caractères, ${segs(q(".sm-ar").value)} SMS`;
+    q(".sm-c-en").textContent = `· ${q(".sm-en").value.length} caractères, ${segs(q(".sm-en").value)} SMS`; };
+  q(".sm-ar").oninput = q(".sm-en").oninput = count; count();
+  box.querySelectorAll("button[data-sm]").forEach(b => b.onclick = async () => {
+    const v = b.dataset.sm;
+    if (v === "regen") return smsComposer(box, alertId, woId, +q(".sm-hours").value || 4, q(".sm-start").value);
+    if (v === "send") {
+      if (!confirm(`Envoyer ce SMS à ${d.residents} habitant(s) de la zone ?`)) return;
+      b.disabled = true; b.textContent = "Envoi…";
+      const r = await post(`/api/alerts/${alertId}/residents/notify`, {text_ar:q(".sm-ar").value, text_en:q(".sm-en").value, work_order_id:woId});
+      q(".sm-res").textContent = r.channel === "msgsms" ? `${r.sent} SMS envoyé(s) sur ${r.recipients} par Huawei Cloud Message & SMS`
+        : `${r.recipients} SMS préparé(s) · mode local : écrits dans le terminal du serveur`;
+      b.textContent = "Envoyé ✓";
+      if (missionId) loadMission();
+      if (tab === "residents") loadResidentsTab();
+    }
+  });
+  return d;
+}
+
+// ---------------------------------------------------------------- tab "Équipes"
+let teamSel = null;
+const openLeaks = () => lastAlerts.filter(a => LEAKS.includes(a.cls) && ["open", "confirmed"].includes(a.status));
+
+async function loadTeamsTab() {
+  if (tab !== "teams") return;
+  const [teams, wos] = await Promise.all([get("/api/teams"), get("/api/workorders")]);
+  if (!teams.length) return;
+  if (!teams.some(t => t.id === teamSel)) teamSel = teams[0].id;
+  $("team-seg").innerHTML = teams.map(t => `<button data-t="${t.id}" class="${t.id === teamSel ? "on" : ""}">
+    <i class="dot ${t.busy ? "busy" : "free"}"></i>${esc(t.name)}</button>`).join("");
+  $("team-seg").querySelectorAll("button").forEach(b => b.onclick = () => { teamSel = +b.dataset.t; loadTeamsTab(); });
+  const t = teams.find(x => x.id === teamSel);
+  const busyAlerts = new Set(wos.filter(w => w.status !== "done").map(w => w.alert_id));
+  const todo = openLeaks().filter(a => !busyAlerts.has(a.id));
+  const cur = t.busy ? wos.find(w => w.id === t.work_order_id) : null;
+  const from = [t.base_lat, t.base_lon];
+  const dist = (a) => { const n = (a.details.candidates || [])[0]?.node; return n && pos[n] ? haversine(from, pos[n]) : null; };
+  const done = wos.filter(w => w.team === t.name && w.status === "done").slice(0, 5);
+  $("team-page").innerHTML = `
+    <div class="tp-grid">
+      <div class="tp-info">
+        <h3>${esc(t.name)}</h3>
+        <span class="tag ${t.busy ? "s-open" : "s-resolved"}">${t.busy ? "En mission" : "Disponible"}</span>
+        <dl><dt>Chef d'équipe</dt><dd>${esc(t.leader || "-")}</dd>
+          <dt>Téléphone</dt><dd>${t.phone ? esc(t.phone) : '<span class="warn-txt">aucun (data/teams.csv)</span>'}</dd>
+          <dt>Véhicule</dt><dd>${esc(t.vehicle || "-")}</dd><dt>Base</dt><dd>${esc(t.base_label || "-")}</dd></dl>
+        ${done.length ? `<h3 class="mt">Dernières missions</h3><ul class="plain small">${done.map(w =>
+          `<li>OT n°${w.id} · ${CLS[w.alert?.cls] || ""} · ${fmtTs(w.created_at)} <a href="#" data-follow="${w.id}">voir</a></li>`).join("")}</ul>` : ""}
+      </div>
+      <div class="tp-missions">
+        ${cur ? `<h3>Mission en cours</h3><div class="mcard cur ${cur.alert?.priority || ""}">
+          <div class="row"><b>${CLS[cur.alert?.cls] || "Intervention"} · OT n°${cur.id}</b><span class="tag">${MS[cur.status]}</span></div>
+          <p class="small muted">${esc(cur.instructions)}</p>
+          <button class="primary" data-follow="${cur.id}">Suivre la mission</button></div>` : ""}
+        <h3>Missions à assigner</h3>
+        ${todo.length ? todo.map(a => { const lead = (a.details.candidates || [])[0]; const dm = dist(a);
+          return `<div class="mcard ${a.priority}">
+          <div class="row"><b>💧 ${CLS[a.cls]} · nœud ${esc(lead?.node || "-")} <span class="muted">#${a.id}</span></b>
+            <span class="tag s-${a.status}">${STATUS[a.status]}</span></div>
+          <div class="small muted">Détectée le ${fmtTs(a.opened_at)} · ~${lead?.est_size_m3h ?? "-"} m³/h</div>
+          <div class="mrow"><div><span>DISTANCE</span><b>${km(dm)}</b></div><div><span>TEMPS ESTIMÉ</span><b>${dm == null ? "-" : "≈ " + Math.max(1, Math.round(dm / 1000 / 30 * 60)) + " min"}</b></div></div>
+          <button class="go" data-go="${a.id}" ${t.busy ? "disabled" : ""}>↑ Envoyer ${esc(t.name)}</button>
+          <button data-fa="${a.id}">Fausse alerte</button></div>`; }).join("")
+          : '<p class="muted small">Aucune fuite en attente d\'une équipe.</p>'}
+        ${t.busy && todo.length ? '<p class="small muted">Cette équipe est déjà en mission : choisissez une équipe disponible.</p>' : ""}
+      </div>
+    </div>`;
+  $("team-page").querySelectorAll("[data-follow]").forEach(b => b.onclick = (e) => { e.preventDefault(); openMission(+b.dataset.follow); });
+  $("team-page").querySelectorAll("button[data-go]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Envoi…";
+    const wo = await post("/api/missions", {alert_id:+b.dataset.go, team_id:t.id});
+    await refresh(); openMission(wo.id);
+  });
+  $("team-page").querySelectorAll("button[data-fa]").forEach(b => b.onclick = async () => {
+    if (!confirm("Marquer cette alerte comme fausse alerte ?")) return;
+    await post(`/api/alerts/${b.dataset.fa}/feedback`, {verdict:"false_alarm"}); refresh();
+  });
+}
+
+// ---------------------------------------------------------------- tab "SMS habitants · Huawei"
+let rsAlert = null;
+async function loadResidentsTab() {
+  if (tab !== "residents") return;
+  const [sum, hist] = await Promise.all([get("/api/residents/summary"), get("/api/residents/notices")]);
+  const hw = sum.channel === "msgsms";
+  $("rs-status").innerHTML = `<span class="tag ${hw ? "hw-on" : ""}">${hw ? "Huawei Cloud Message & SMS : actif" : "Huawei Cloud Message & SMS : non configuré (mode local)"}</span>
+    <span class="small muted">${sum.total} habitant(s) enregistré(s) dans <code>${esc(sum.file)}</code></span>`;
+  const leaks = openLeaks();
+  const opts = leaks.map(a => `<option value="${a.id}">Alerte n°${a.id} · ${CLS[a.cls]} · nœud ${esc((a.details.candidates || [])[0]?.node || "-")} · ${fmtTs(a.opened_at)}</option>`).join("");
+  const sel = $("rs-alert");
+  const keep = sel.value;
+  if (sel.dataset.opts !== opts) { sel.innerHTML = '<option value="">-- choisir la fuite / la zone --</option>' + opts; sel.dataset.opts = opts; sel.value = keep; }
+  if (!leaks.length) $("rs-body").innerHTML = '<p class="muted">Aucune fuite en cours : pas de coupure d\'eau à annoncer.</p>';
+  else if (!sel.value && !rsAlert) $("rs-body").innerHTML = '<p class="muted">Choisissez la fuite : SABIL calcule la zone qui sera privée d\'eau et prépare le message en arabe et en anglais.</p>';
+  $("rs-hist").innerHTML = hist.length ? hist.map(n => `<li><div class="row"><b>Alerte n°${n.alert_id} · ${CLS[n.alert?.cls] || ""}</b>
+      <span class="small muted">${fmtTs(n.sent_at)}</span></div>
+    <div class="small">${n.recipients} habitant(s) · ${n.channel === "msgsms" ? `${n.sent} envoyé(s) par Huawei Cloud` : "mode local (non envoyé)"}</div>
+    <div class="small muted rtl">${esc(n.text_ar.slice(0, 110))}…</div></li>`).join("") : '<li class="muted">Aucun SMS envoyé pour l\'instant.</li>';
+}
+$("rs-alert").onchange = (e) => { rsAlert = e.target.value ? +e.target.value : null; if (rsAlert) smsComposer($("rs-body"), rsAlert); else loadResidentsTab(); };
 
 // ---------------------------------------------------------------- refresh loop
 async function refresh() {
   try {
     await Promise.all([loadKpis(), loadAlerts(), loadCharts(), loadStations(), loadWorkOrders(), loadNotifications(), loadSystem()]);
+    await Promise.all([loadTeamsTab(), loadResidentsTab()]);
     if (drawerNode) openStation(drawerNode);
     $("live").className = "live ok"; $("live").title = "Connecté à l'API";
   } catch (e) { $("live").className = "live ko"; $("live").title = "API injoignable : " + e.message; }

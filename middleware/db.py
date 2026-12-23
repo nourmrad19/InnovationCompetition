@@ -49,8 +49,59 @@ class WorkOrder(Base):
     alert_id: Mapped[int] = mapped_column(ForeignKey("alerts.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     team: Mapped[str] = mapped_column(String(64))
-    status: Mapped[str] = mapped_column(String(16), default="assigned")  # assigned|on_site|done
+    status: Mapped[str] = mapped_column(String(16), default="assigned")  # assigned|en_route|on_site|done
     instructions: Mapped[str] = mapped_column(String(2000), default="")
+
+
+class Team(Base):
+    """A field team that can be sent to a leak."""
+    __tablename__ = "teams"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    leader: Mapped[str] = mapped_column(String(64), default="")
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    vehicle: Mapped[str] = mapped_column(String(64), default="")
+    base_lat: Mapped[float] = mapped_column(Float)
+    base_lon: Mapped[float] = mapped_column(Float)
+    base_label: Mapped[str] = mapped_column(String(64), default="")
+
+
+class MissionEvent(Base):
+    """Timeline of a work order in the field: assigned, en route, on site, done, SMS sent."""
+    __tablename__ = "mission_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    work_order_id: Mapped[int] = mapped_column(ForeignKey("work_orders.id"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    kind: Mapped[str] = mapped_column(String(24))
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    note: Mapped[str] = mapped_column(String(500), default="")
+
+
+class Resident(Base):
+    """A water subscriber who can be warned by SMS (imported from the utility's customer file)."""
+    __tablename__ = "residents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    node: Mapped[str] = mapped_column(String(32), index=True)     # network node the address is fed from
+    phone: Mapped[str] = mapped_column(String(32))
+    lang: Mapped[str] = mapped_column(String(8), default="ar")    # ar | en | both
+    name: Mapped[str] = mapped_column(String(64), default="")
+    demo: Mapped[int] = mapped_column(Integer, default=0)         # 1 = fictional subscriber: never sent for real
+
+
+class ResidentNotice(Base):
+    """One SMS campaign to the residents of a leak zone."""
+    __tablename__ = "resident_notices"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    alert_id: Mapped[int] = mapped_column(ForeignKey("alerts.id"), index=True)
+    work_order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    channel: Mapped[str] = mapped_column(String(16))
+    recipients: Mapped[int] = mapped_column(Integer)
+    sent: Mapped[int] = mapped_column(Integer)
+    text_ar: Mapped[str] = mapped_column(String(1000), default="")
+    text_en: Mapped[str] = mapped_column(String(1000), default="")
+    nodes: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class MonitorState(Base):

@@ -116,7 +116,7 @@ def main() -> None:
     start = datetime(2027, 1, 11)
     if args.url:
         import httpx
-        client = httpx.Client(base_url=args.url, timeout=30)
+        client = httpx.Client(base_url=args.url, timeout=120)   # L-Town frames can take a while on a laptop
         post = lambda path, body: client.post(path, json=body).json()
     else:
         from fastapi.testclient import TestClient
