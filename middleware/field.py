@@ -103,11 +103,11 @@ class Field:
                 return
             wn, geo = self.svc._wn, self.svc._geo
             bases = [*wn.reservoir_name_list, *wn.tank_name_list][:3] or [wn.junction_name_list[0]]
-            labels = {"R": "Station de pompage", "T": "Réservoir"}
+            labels = {"R": "Pumping station", "T": "Reservoir"}
             for i, (b, letter) in enumerate(zip(bases, "ABC")):
-                s.add(Team(name=f"Équipe {letter}", leader=f"Chef d'équipe {letter}", phone="",
-                           vehicle=f"Camion d'intervention 0{i + 1}", base_lat=_f(geo[b][0]), base_lon=_f(geo[b][1]),
-                           base_label=f"{labels.get(b[0], 'Dépôt')} {b}"))
+                s.add(Team(name=f"Team {letter}", leader=f"Team leader {letter}", phone="",
+                           vehicle=f"Service truck 0{i + 1}", base_lat=_f(geo[b][0]), base_lon=_f(geo[b][1]),
+                           base_label=f"{labels.get(b[0], 'Depot')} {b}"))
             s.commit()
 
     def upsert_team(self, d: dict) -> dict:
@@ -170,7 +170,7 @@ class Field:
         wo = self.svc.create_work_order(alert_id, team=name)
         token = secrets.token_urlsafe(12)
         cache.set(f"mission:token:{wo['id']}", token)
-        self._event(wo["id"], "assigned", note=f"{name} envoyée")
+        self._event(wo["id"], "assigned", note=f"{name} sent")
         url = (settings.public_url or base_url).rstrip("/") + f"/tech/{wo['id']}?t={token}"
         sms = self.sms_technician(wo["id"], phone, url, cls, where[0] if where else "")
         events.publish("mission", {"work_order_id": wo["id"], "status": "assigned", "team": name, "alert_id": alert_id})
@@ -178,24 +178,24 @@ class Field:
 
     def sms_technician(self, wo_id: int, phone: str, url: str, cls: str, node: str) -> dict:
         """The mission link goes to the team leader's phone by SMS (no button to press)."""
-        kind = {"burst": "casse", "growing_leak": "fuite", "background_leak": "fuite"}.get(cls, "intervention")
+        kind = {"burst": "burst", "growing_leak": "leak", "background_leak": "leak"}.get(cls, "intervention")
         geo = self.svc._geo.get(node)
-        nav = (f" Itinéraire Google Maps : https://www.google.com/maps/dir/?api=1&destination={_f(geo[0])},{_f(geo[1])}"
+        nav = (f" Google Maps route: https://www.google.com/maps/dir/?api=1&destination={_f(geo[0])},{_f(geo[1])}"
                "&travelmode=driving" if geo else "")
-        text = (f"SABIL - mission n°{wo_id} : {kind} au noeud {node}. "
-                f"Ouvrez votre page de mission et appuyez sur Démarrer : {url}.{nav}")
+        text = (f"SABIL - mission #{wo_id}: {kind} at node {node}. "
+                f"Open your mission page and press Start: {url}.{nav}")
         mode = settings.resident_sms_mode
         if not phone:
             out = {"sent": False, "to": "", "channel": mode, "reason": "no_phone"}
-            note = "pas de numéro pour cette équipe : SMS non envoyé"
+            note = "no number for this team: SMS not sent"
         elif mode == "msgsms":
             ok = send_msgsms([phone], text) > 0
             out = {"sent": ok, "to": phone, "channel": mode}
-            note = f"lien envoyé par SMS au {phone}" if ok else f"échec de l'envoi du SMS au {phone}"
+            note = f"link sent by SMS to {phone}" if ok else f"SMS to {phone} failed"
         else:
             log.warning("SMS to technician %s (local mode, not sent):\n%s", phone, text)
             out = {"sent": False, "to": phone, "channel": mode, "reason": "local"}
-            note = f"mode local : SMS au {phone} écrit dans le journal du serveur"
+            note = f"local mode: SMS to {phone} written in the server log"
         out.update(url=url, text=text, at=utcnow().isoformat(timespec="seconds"))
         cache.set(f"mission:sms:{wo_id}", out)
         self._event(wo_id, "link_sms", note=note)
@@ -203,7 +203,7 @@ class Field:
 
     # ---------------- the technician presses "start" ----------------
     def start(self, wo_id: int) -> dict:
-        """'Démarrer la mission': the team takes the road. With DEMO_DRIVE_SECONDS > 0 the drive from the team's
+        """'Start the mission': the team takes the road. With DEMO_DRIVE_SECONDS > 0 the drive from the team's
         base to the leak is simulated (positions every second); otherwise the phone sends its real GPS."""
         m = self.mission(wo_id)
         st = m["work_order"]["status"]
@@ -216,7 +216,7 @@ class Field:
         d0 = m["road"]["total_m"] if m["road"] else None
         cache.set(f"mission:d0:{wo_id}", d0)
         if st == "assigned":
-            self.set_status(wo_id, "en_route", *base, note="départ (démonstration)" if demo else "départ")
+            self.set_status(wo_id, "en_route", *base, note="departure (demo)" if demo else "departure")
         if demo and m["leak"]:
             threading.Thread(target=self._drive, args=(wo_id, settings.demo_drive_seconds), daemon=True).start()
         return {"status": "en_route" if st == "assigned" else st, "mode": "demo" if demo else "gps",
@@ -334,7 +334,7 @@ class Field:
             self.set_status(wo_id, "en_route", lat, lon)
             status = "en_route"
         if dist is not None and dist <= ARRIVE_M and status in ("assigned", "en_route"):
-            self.set_status(wo_id, "on_site", lat, lon, note=f"arrivée détectée à {round(dist)} m de la fuite")
+            self.set_status(wo_id, "on_site", lat, lon, note=f"arrival detected {round(dist)} m from the leak")
             status = "on_site"
         return {"status": status, "distance_m": round(dist) if dist is not None else None}
 
@@ -520,7 +520,7 @@ class Field:
             s.commit()
             out = _row(n)
         if work_order_id:
-            self._event(work_order_id, "residents_sms", note=f"SMS à {len(res)} habitant(s) ({mode})")
+            self._event(work_order_id, "residents_sms", note=f"SMS to {len(res)} resident(s) ({mode})")
         events.publish("residents_sms", {"alert_id": alert_id, "recipients": len(res), "channel": mode})
         return {**out, "demo_skipped": len(res) - len(real)}
 

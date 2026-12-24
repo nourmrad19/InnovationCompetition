@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#003470">
-<title>SABIL - mission terrain</title>
+<title>SABIL - field mission</title>
 <link rel="icon" href="/static/img/favicon.png">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <style>
@@ -41,36 +41,36 @@ iframe{width:100%;height:230px;border:0;border-radius:12px}
 </style>
 </head>
 <body>
-<header><img src="/static/img/sabil-mark.png" alt=""><div><b>Mission SABIL</b><span id="h-sub">chargement…</span></div></header>
+<header><img src="/static/img/sabil-mark.png" alt=""><div><b>Mission SABIL</b><span id="h-sub">loading…</span></div></header>
 <main>
   <div id="live"></div>
-  <div class="steps"><div data-s="assigned">Assignée</div><div data-s="en_route">En route</div><div data-s="on_site">Sur place</div><div data-s="done">Terminée</div></div>
-  <div id="secure" class="warn" hidden>Le GPS du navigateur ne marche qu'en HTTPS. Ouvrez le lien https de la mission (serveur sur Huawei Cloud).</div>
-  <button id="start" class="primary start">▶ Démarrer la mission</button>
-  <div id="arrived" class="arrived" hidden>✅ Vous êtes sur place</div>
-  <div class="gps"><span id="gps-dot" class="dot"></span><span id="gps-txt">Appuyez sur « Démarrer » au moment de prendre la route.</span></div>
-  <a id="nav" class="btn ghost" target="_blank" rel="noopener">🧭 Naviguer avec Google Maps</a>
-  <div class="card"><b>Consignes</b><p id="instr" class="muted"></p></div>
-  <button id="onsite" class="ghost" hidden>Je suis sur place</button>
-  <button id="finish" class="done" disabled>✔ Mission terminée</button>
-  <p class="muted" style="text-align:center">Gardez cette page ouverte pendant le trajet.</p>
+  <div class="steps"><div data-s="assigned">Assigned</div><div data-s="en_route">On the road</div><div data-s="on_site">On site</div><div data-s="done">Done</div></div>
+  <div id="secure" class="warn" hidden>Browser GPS only works over HTTPS. Open the https link of the mission (server on Huawei Cloud).</div>
+  <button id="start" class="primary start">▶ Start the mission</button>
+  <div id="arrived" class="arrived" hidden>✅ You are on site</div>
+  <div class="gps"><span id="gps-dot" class="dot"></span><span id="gps-txt">Press “Start” when you leave.</span></div>
+  <a id="nav" class="btn ghost" target="_blank" rel="noopener">🧭 Navigate with Google Maps</a>
+  <div class="card"><b>Instructions</b><p id="instr" class="muted"></p></div>
+  <button id="onsite" class="ghost" hidden>I am on site</button>
+  <button id="finish" class="done" disabled>✔ Mission done</button>
+  <p class="muted" style="text-align:center">Keep this page open while driving.</p>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="/static/livemap.js"></script>
 <script>
 const live = new LiveMission(document.getElementById("live"));
 const id = location.pathname.split("/").pop(), tok = new URLSearchParams(location.search).get("t") || "";
-const CLS = {burst:"Casse", growing_leak:"Fuite qui s'aggrave", background_leak:"Fuite de fond", unusual_consumption:"Consommation inhabituelle",
-  operational_change:"Manœuvre vanne / pompe", sensor_fault:"Panne de capteur"};
+const CLS = {burst:"Burst", growing_leak:"Growing leak", background_leak:"Background leak", unusual_consumption:"Unusual consumption",
+  operational_change:"Valve / pump operation", sensor_fault:"Sensor fault"};
 const ORDER = ["assigned", "en_route", "on_site", "done"];
 const $ = (x) => document.getElementById(x);
-const fmtD = (m) => m == null ? "-" : m >= 1000 ? (m / 1000).toFixed(1).replace(".", ",") + " km" : m + " m";
+const fmtD = (m) => m == null ? "-" : m >= 1000 ? (m / 1000).toFixed(1) + " km" : m + " m";
 let watch = null, lastSent = 0, status = "assigned", timer = null, mode = null;
 
 async function load() {
   const m = await (await fetch(`/api/missions/${id}`)).json();
   status = m.work_order.status;
-  $("h-sub").textContent = `${m.team.name} · ${CLS[m.alert?.cls] || ""} · nœud ${m.leak?.node || "-"}`;
+  $("h-sub").textContent = `${m.team.name} · ${CLS[m.alert?.cls] || ""} · node ${m.leak?.node || "-"}`;
   live.update(m);
   $("instr").textContent = m.work_order.instructions;
   if (m.google.navigate) $("nav").href = m.google.navigate;
@@ -83,13 +83,13 @@ async function load() {
   if (status === "en_route" && !timer) timer = setInterval(load, 1000);     // live distance while driving
   if (status !== "en_route" && timer) { clearInterval(timer); timer = null; }
   if (status === "en_route" && mode == null) mode = "unknown";
-  if (status === "on_site" || status === "done") { stop(); $("gps-txt").textContent = status === "done" ? "Mission terminée. Merci !" : "Arrivée enregistrée. Réparez, puis appuyez sur « Mission terminée »."; }
-  if (status === "done") $("finish").textContent = "Mission terminée ✓";
+  if (status === "on_site" || status === "done") { stop(); $("gps-txt").textContent = status === "done" ? "Mission done. Thank you!" : "Arrival recorded. Repair, then press “Mission done”."; }
+  if (status === "done") $("finish").textContent = "Mission done ✓";
 }
 
 async function post(path, body) {
   const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...body, t:tok})});
-  if (r.status === 403) { alert("Lien de mission invalide. Demandez un nouveau lien au centre de supervision."); throw 0; }
+  if (r.status === 403) { alert("Invalid mission link. Ask the control centre for a new link."); throw 0; }
   return r.json();
 }
 
@@ -102,22 +102,22 @@ function startGps() {
     lastSent = Date.now();
     await post(`/api/missions/${id}/position`, {lat:p.coords.latitude, lon:p.coords.longitude, accuracy:p.coords.accuracy});
     $("gps-dot").className = "dot on";
-    $("gps-txt").textContent = `Position GPS envoyée à ${new Date().toLocaleTimeString("fr-FR")} (±${Math.round(p.coords.accuracy)} m)`;
-  }, e => { $("gps-txt").textContent = "GPS indisponible : " + e.message; }, {enableHighAccuracy:true, maximumAge:5000, timeout:20000});
+    $("gps-txt").textContent = `GPS position sent at ${new Date().toLocaleTimeString("en-GB")} (±${Math.round(p.coords.accuracy)} m)`;
+  }, e => { $("gps-txt").textContent = "GPS unavailable: " + e.message; }, {enableHighAccuracy:true, maximumAge:5000, timeout:20000});
 }
 
 $("start").onclick = async () => {
-  $("start").disabled = true; $("start").textContent = "Départ…";
+  $("start").disabled = true; $("start").textContent = "Starting…";
   const r = await post(`/api/missions/${id}/start`, {});
   mode = r.mode;
   if (r.mode === "gps") startGps();
   $("gps-dot").className = "dot on";
-  $("gps-txt").textContent = r.mode === "demo" ? `En route (trajet de démonstration, ${Math.round(r.seconds)} s)` : "En route : suivi GPS actif";
+  $("gps-txt").textContent = r.mode === "demo" ? `On the road (demo drive, ${Math.round(r.seconds)} s)` : "On the road: GPS tracking on";
   load();
 };
 $("onsite").onclick = async () => { await post(`/api/missions/${id}/status`, {status:"on_site"}); load(); };
 $("finish").onclick = async () => {
-  if (!confirm("Confirmer que la fuite est réparée et la mission terminée ?")) return;
+  if (!confirm("Confirm that the leak is repaired and the mission is done?")) return;
   await post(`/api/missions/${id}/status`, {status:"done"}); load();
 };
 load(); setInterval(() => { if (!timer) load(); }, 10000);

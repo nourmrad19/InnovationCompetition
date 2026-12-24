@@ -17,3 +17,5 @@ infra/huawei/terraform/terraform.tfvars
 # field data with personal phone numbers (see data/README.md)
 data/teams.csv
 data/residents.csv
+
+*.patch

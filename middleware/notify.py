@@ -14,23 +14,23 @@ log = logging.getLogger("aqualeak.notify")
 SENT: list[dict] = []           # kept for tests and the dashboard "last notifications"
 
 
-CLS_FR = {"burst": "casse", "growing_leak": "fuite qui s'aggrave", "background_leak": "fuite de fond",
-          "unusual_consumption": "consommation inhabituelle", "operational_change": "manoeuvre vanne/pompe",
-          "sensor_fault": "panne de capteur"}
-PRIO_FR = {"critical": "CRITIQUE", "high": "HAUTE", "medium": "MOYENNE", "info": "INFO",
-           "maintenance": "MAINTENANCE", "ignore": "IGNOREE"}
+CLS_TEXT = {"burst": "burst", "growing_leak": "growing leak", "background_leak": "background leak",
+            "unusual_consumption": "unusual consumption", "operational_change": "valve/pump operation",
+            "sensor_fault": "sensor fault"}
+PRIO_TEXT = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "info": "INFO",
+             "maintenance": "MAINTENANCE", "ignore": "IGNORED"}
 
 
 def format_alert(alert: dict, prefix: str = "", extra: str = "") -> tuple[str, str]:
-    """French text: the SMS goes to Tunisian field teams. `prefix` marks the subject (RAPPEL, ESCALADE...),
+    """Text of the alert SMS / e-mail. `prefix` marks the subject (REMINDER, ESCALATION...),
     `extra` is added at the end of the message."""
     d = alert.get("details", {})
-    cands = ", ".join(c["node"] for c in d.get("candidates", [])[:3]) or "n/d"
-    subject = (f"[SABIL] {PRIO_FR.get(alert['priority'], alert['priority'].upper())} - "
-               f"{CLS_FR.get(alert['cls'], alert['cls'])} secteur {alert['district']}")
-    body = (f"{subject}\nConfiance {alert['confidence']:.0%}. Variation de debit {d.get('flow_change_pct', 0)} %, "
-            f"de pression {d.get('pressure_change_m', 0)} m.\nTroncons les plus probables : noeuds {cands}.\n"
-            f"Alerte n°{alert['id']} sur le tableau de bord." + (f"\n{extra}" if extra else ""))
+    cands = ", ".join(c["node"] for c in d.get("candidates", [])[:3]) or "n/a"
+    subject = (f"[SABIL] {PRIO_TEXT.get(alert['priority'], alert['priority'].upper())} - "
+               f"{CLS_TEXT.get(alert['cls'], alert['cls'])} district {alert['district']}")
+    body = (f"{subject}\nConfidence {alert['confidence']:.0%}. Flow change {d.get('flow_change_pct', 0)} %, "
+            f"pressure change {d.get('pressure_change_m', 0)} m.\nMost likely pipes: nodes {cands}.\n"
+            f"Alert #{alert['id']} on the dashboard." + (f"\n{extra}" if extra else ""))
     if prefix:
         subject, body = subject.replace("] ", f"] {prefix}", 1), body.replace("] ", f"] {prefix}", 1)
     return subject, body

@@ -34,7 +34,7 @@ h1,h2,h3{font-weight:800;margin:0}
 .kpi.health label{font-weight:600}
 #h-level{font-size:18px;font-weight:800}
 #h-reasons{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
-.lvl{font-weight:800;text-transform:capitalize}.lvl.bon{color:var(--ok)}.lvl.surveillé{color:var(--high)}.lvl.dégradé{color:var(--crit)}
+.lvl{font-weight:800;text-transform:capitalize}.lvl.good{color:var(--ok)}.lvl.watch{color:var(--high)}.lvl.degraded{color:var(--crit)}
 
 /* ---------- KPIs ---------- */
 .kpis{display:grid;grid-template-columns:1.25fr repeat(6,1fr);gap:14px;margin-bottom:16px}
@@ -304,7 +304,7 @@ textarea[dir=rtl]{font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif;f
   border:1px solid #cfeadb;color:#16352a}
 .warn-txt{color:#b9770e;font-weight:600}
 
-/* ---------- tab Équipes ---------- */
+/* ---------- tab Teams ---------- */
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:14px}
 .seg button{border:none;border-radius:0;padding:10px 18px;font-size:13px;display:flex;align-items:center;gap:8px;border-right:1px solid var(--line)}
 .seg button:last-child{border-right:none}.seg button.on{background:var(--navy);color:#fff}

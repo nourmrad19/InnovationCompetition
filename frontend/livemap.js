@@ -2,7 +2,7 @@
 // Used by the dashboard mission window and by the technician's phone page. Needs Leaflet.
 (function () {
   const BLUE = "#0186d0", DEEP = "#003470", RED = "#d63031";
-  const fmtD = (m) => m == null ? "-" : m >= 1000 ? (m / 1000).toFixed(1).replace(".", ",") + " km" : Math.round(m) + " m";
+  const fmtD = (m) => m == null ? "-" : m >= 1000 ? (m / 1000).toFixed(1) + " km" : Math.round(m) + " m";
   const rad = Math.PI / 180;
   const bearing = (a, b) => {
     const y = Math.sin((b[1] - a[1]) * rad) * Math.cos(b[0] * rad);
@@ -41,8 +41,8 @@
       const key = m.road.pts.length + ":" + m.road.pts[0];
       if (key !== roadKey) {
         roadKey = key; pts = m.road.pts;
-        leak = leak || L.marker([m.leak.lat, m.leak.lon], {icon:leakIcon, zIndexOffset:500}).bindTooltip("Fuite · nœud " + m.leak.node).addTo(map);
-        base = base || L.marker(pts[0], {icon:baseIcon}).bindTooltip("Base de l'équipe").addTo(map);
+        leak = leak || L.marker([m.leak.lat, m.leak.lon], {icon:leakIcon, zIndexOffset:500}).bindTooltip("Leak · node " + m.leak.node).addTo(map);
+        base = base || L.marker(pts[0], {icon:baseIcon}).bindTooltip("Team base").addTo(map);
       }
       const st = m.work_order.status;
       const target = st === "on_site" || st === "done" ? pts[pts.length - 1]
@@ -60,8 +60,8 @@
         if (k < 1) anim = requestAnimationFrame(step);
       };
       anim = requestAnimationFrame(step);
-      chip.getContainer().innerHTML = st === "done" ? "✓ Mission terminée" : st === "on_site" ? "✓ Équipe sur place"
-        : `<b>${fmtD(m.distance_m)}</b> · ≈ ${Math.max(1, m.eta_min || 1)} min` + (st === "assigned" ? " <span>(pas encore partie)</span>" : "");
+      chip.getContainer().innerHTML = st === "done" ? "✓ Mission done" : st === "on_site" ? "✓ Team on site"
+        : `<b>${fmtD(m.distance_m)}</b> · ≈ ${Math.max(1, m.eta_min || 1)} min` + (st === "assigned" ? " <span>(not left yet)</span>" : "");
       chip.getContainer().className = "lm-chip " + (st === "on_site" || st === "done" ? "ok" : "");
       const fit = () => { map.invalidateSize(); map.fitBounds(L.latLngBounds([...pts, [m.leak.lat, m.leak.lon]]), {padding:[50, 50]}); };
       if (!fitted) { fit(); setTimeout(fit, 250); fitted = true; }    // the window may still be opening

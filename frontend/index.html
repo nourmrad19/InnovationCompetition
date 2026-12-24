@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SABIL - surveillance des fuites du réseau d'eau</title>
+<title>SABIL - water network leak monitoring</title>
 <link rel="icon" href="/static/img/favicon.png">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5.0.19/index.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5.0.19/700.css">
@@ -34,19 +34,19 @@
 </svg>
 
 <header class="topbar">
-  <img class="logo" src="/static/img/sabil-logo.png" alt="SABIL" title="SABIL - chaque goutte compte">
+  <img class="logo" src="/static/img/sabil-logo.png" alt="SABIL" title="SABIL - every drop counts">
   <nav class="nav">
     <button data-tab="sup" class="on"><svg><use href="#i-map"/></svg>Supervision</button>
-    <button data-tab="valves"><svg><use href="#i-pipe"/></svg>Vannes &amp; isolement</button>
+    <button data-tab="valves"><svg><use href="#i-pipe"/></svg>Valves &amp; isolation</button>
     <button data-tab="stations"><svg><use href="#i-station"/></svg>Stations</button>
     <button data-tab="wo"><svg><use href="#i-wrench"/></svg>Interventions <span id="nav-wo" class="pill hidden"></span></button>
-    <button data-tab="teams"><svg><use href="#i-team"/></svg>Équipes</button>
-    <button data-tab="residents" class="nav-sms"><svg><use href="#i-sms"/></svg>SMS habitants · Huawei</button>
+    <button data-tab="teams"><svg><use href="#i-team"/></svg>Teams</button>
+    <button data-tab="residents" class="nav-sms"><svg><use href="#i-sms"/></svg>Resident SMS · Huawei</button>
     <button data-tab="cloud"><svg><use href="#i-cloud"/></svg>Huawei Cloud</button>
   </nav>
   <div class="top-right">
-    <button id="siren-btn" class="siren-btn off" title="Activer ou couper la sirène d'alerte">🔇 Sirène coupée</button>
-    <span id="live" class="live" title="">● direct</span><span id="clock" class="muted small"></span>
+    <button id="siren-btn" class="siren-btn off" title="Turn the alert siren on or off">🔇 Siren off</button>
+    <span id="live" class="live" title="">● live</span><span id="clock" class="muted small"></span>
   </div>
 </header>
 
@@ -61,54 +61,54 @@
         <path d="M50 4C50 4 12 52 12 76a38 38 0 0 0 76 0C88 52 50 4 50 4z" fill="none" stroke="url(#g-sabil)" stroke-width="3"/>
         <text id="h-score" x="50" y="88" text-anchor="middle">-</text>
       </svg>
-      <div><label>Santé du réseau</label><div id="h-level"></div><div id="h-reasons" class="small muted"></div></div>
+      <div><label>Network health</label><div id="h-level"></div><div id="h-reasons" class="small muted"></div></div>
     </div>
-    <div class="kpi"><svg class="ic"><use href="#i-bell"/></svg><span id="k-open">-</span><label>Alertes ouvertes</label><em id="k-crit" class="crit"></em></div>
-    <div class="kpi lost"><svg class="ic"><use href="#i-drop"/></svg><span id="k-lost">-</span><label>m³ perdus (fuites en cours)</label></div>
-    <div class="kpi saved"><svg class="ic"><use href="#i-drop"/></svg><span id="k-saved">-</span><label>m³ sauvés (estimation)</label></div>
-    <div class="kpi"><svg class="ic"><use href="#i-pipe"/></svg><span id="k-leaks">-</span><label>Fuites confirmées</label><em id="k-fa"></em></div>
-    <div class="kpi"><svg class="ic"><use href="#i-station"/></svg><span id="k-st">-</span><label>Stations en service</label></div>
-    <div class="kpi"><svg class="ic"><use href="#i-wrench"/></svg><span id="k-wo">-</span><label>Interventions en cours</label></div>
+    <div class="kpi"><svg class="ic"><use href="#i-bell"/></svg><span id="k-open">-</span><label>Open alerts</label><em id="k-crit" class="crit"></em></div>
+    <div class="kpi lost"><svg class="ic"><use href="#i-drop"/></svg><span id="k-lost">-</span><label>m³ lost (ongoing leaks)</label></div>
+    <div class="kpi saved"><svg class="ic"><use href="#i-drop"/></svg><span id="k-saved">-</span><label>m³ saved (estimate)</label></div>
+    <div class="kpi"><svg class="ic"><use href="#i-pipe"/></svg><span id="k-leaks">-</span><label>Confirmed leaks</label><em id="k-fa"></em></div>
+    <div class="kpi"><svg class="ic"><use href="#i-station"/></svg><span id="k-st">-</span><label>Stations in service</label></div>
+    <div class="kpi"><svg class="ic"><use href="#i-wrench"/></svg><span id="k-wo">-</span><label>Ongoing interventions</label></div>
   </section>
 
   <!-- Supervision -->
   <main id="tab-sup" class="tab on">
     <section class="card map-card">
-      <div class="row"><h2>Carte du réseau</h2><button id="clear-iso" class="ghost small hidden">Effacer l'isolement</button></div>
+      <div class="row"><h2>Network map</h2><button id="clear-iso" class="ghost small hidden">Clear isolation</button></div>
       <div id="map" class="map"></div>
       <div class="legend small">
-        <span><svg class="lg ok"><use href="#i-drop"/></svg>Station OK</span><span><svg class="lg warn"><use href="#i-drop"/></svg>À vérifier</span>
-        <span><svg class="lg bad"><use href="#i-drop"/></svg>En panne / silencieuse</span><span><i class="ring"></i>Zone probable de fuite</span>
-        <span><i class="pipe-close"></i>Vannes à fermer</span><span><i class="dot nowater"></i>Sans eau</span>
+        <span><svg class="lg ok"><use href="#i-drop"/></svg>Station OK</span><span><svg class="lg warn"><use href="#i-drop"/></svg>To check</span>
+        <span><svg class="lg bad"><use href="#i-drop"/></svg>Faulty / silent</span><span><i class="ring"></i>Probable leak zone</span>
+        <span><i class="pipe-close"></i>Valves to close</span><span><i class="dot nowater"></i>No water</span>
       </div>
       <div id="iso-box" class="iso hidden"></div>
     </section>
     <section class="card alerts-card">
-      <div class="row"><h2>Alertes</h2>
-        <select id="alert-filter"><option value="">Toutes</option><option value="open">Ouvertes</option>
-          <option value="confirmed">Confirmées</option><option value="resolved">Résolues</option>
-          <option value="false_alarm">Fausses alertes</option></select></div>
+      <div class="row"><h2>Alerts</h2>
+        <select id="alert-filter"><option value="">All</option><option value="open">Open</option>
+          <option value="confirmed">Confirmed</option><option value="resolved">Resolved</option>
+          <option value="false_alarm">False alarms</option></select></div>
       <ul id="alerts"></ul>
     </section>
-    <section class="card"><h2>Débit d'entrée et score d'anomalie <small>48 dernières heures</small></h2><div id="chart" class="ch"></div></section>
-    <section class="card"><h2>Pression par station <small>mètres de colonne d'eau</small></h2><div id="chart-p" class="ch"></div></section>
+    <section class="card"><h2>Inflow and anomaly score <small>last 48 hours</small></h2><div id="chart" class="ch"></div></section>
+    <section class="card"><h2>Pressure per station <small>metres of water column</small></h2><div id="chart-p" class="ch"></div></section>
   </main>
 
-  <!-- Vannes & isolement -->
+  <!-- Valves & isolation -->
   <main id="tab-valves" class="tab">
     <section class="card map-card">
-      <h2>Plan d'isolement</h2>
+      <h2>Isolation plan</h2>
       <div id="vmap" class="map"></div>
-      <p class="small muted">Cliquez un nœud sur la carte, ou choisissez une alerte : SABIL calcule les vannes à fermer
-        et les abonnés privés d'eau à partir du modèle hydraulique.</p>
+      <p class="small muted">Click a node on the map, or choose an alert: SABIL computes the valves to close
+        and the customers left without water from the hydraulic model.</p>
     </section>
     <section class="card">
-      <h2>Manœuvre</h2>
-      <label class="fld">Alerte<select id="v-alert"></select></label>
-      <label class="fld">Nœud à isoler<select id="v-node"></select></label>
+      <h2>Operation</h2>
+      <label class="fld">Alert<select id="v-alert"></select></label>
+      <label class="fld">Node to isolate<select id="v-node"></select></label>
       <div id="v-plan" class="vplan"></div>
-      <label class="fld">Équipe<input id="v-team" value="Équipe A"></label>
-      <button id="v-wo" class="primary" disabled>Créer l'ordre de travail avec ce plan</button>
+      <label class="fld">Team<input id="v-team" value="Team A"></label>
+      <button id="v-wo" class="primary" disabled>Create the work order with this plan</button>
       <p id="v-msg" class="small"></p>
     </section>
   </main>
@@ -116,84 +116,84 @@
   <!-- Stations -->
   <main id="tab-stations" class="tab one">
     <section class="card">
-      <h2>État des stations</h2>
+      <h2>Station health</h2>
       <div id="st-cards" class="st-cards"></div>
-      <p class="small muted">Batterie faible &lt; 3,5 V · signal faible &lt; -115 dBm · silencieuse = aucune mesure depuis 2 h.
-        Batterie et signal arrivent par IoTDA. Cliquez une station pour ouvrir sa page.</p>
+      <p class="small muted">Low battery &lt; 3.5 V · weak signal &lt; -115 dBm · silent = no reading for 2 h.
+        Battery and signal arrive through IoTDA. Click a station to open its page.</p>
     </section>
   </main>
 
   <!-- Interventions -->
   <main id="tab-wo" class="tab">
     <section class="card">
-      <h2>Ordres de travail</h2>
+      <h2>Work orders</h2>
       <div class="board">
-        <div class="col"><h3>Assigné</h3><div id="wo-assigned"></div></div>
-        <div class="col"><h3>En route</h3><div id="wo-en_route"></div></div>
-        <div class="col"><h3>Sur place</h3><div id="wo-on_site"></div></div>
-        <div class="col"><h3>Terminé</h3><div id="wo-done"></div></div>
+        <div class="col"><h3>Assigned</h3><div id="wo-assigned"></div></div>
+        <div class="col"><h3>On the road</h3><div id="wo-en_route"></div></div>
+        <div class="col"><h3>On site</h3><div id="wo-on_site"></div></div>
+        <div class="col"><h3>Done</h3><div id="wo-done"></div></div>
       </div>
     </section>
     <section class="card">
-      <h2>Notifications envoyées <small>SMS / e-mail via SMN</small></h2>
+      <h2>Notifications sent <small>SMS / e-mail via SMN</small></h2>
       <ul id="notif" class="plain"></ul>
     </section>
   </main>
 
-  <!-- Équipes -->
+  <!-- Teams -->
   <main id="tab-teams" class="tab one">
     <section class="card">
-      <h2>Équipes d'intervention</h2>
+      <h2>Field teams</h2>
       <div id="team-seg" class="seg"></div>
       <div id="team-page"></div>
     </section>
   </main>
 
-  <!-- SMS aux habitants via Huawei Cloud -->
+  <!-- Resident SMS via Huawei Cloud -->
   <main id="tab-residents" class="tab">
     <section class="card">
-      <div class="sms-hero"><svg class="ic"><use href="#i-sms"/></svg><div><h2>Prévenir les habitants par SMS</h2>
-        <p class="small">Annonce de coupure d'eau et du danger, en arabe et en anglais, envoyée par <b>Huawei Cloud Message &amp; SMS</b>.</p></div></div>
+      <div class="sms-hero"><svg class="ic"><use href="#i-sms"/></svg><div><h2>Warn residents by SMS</h2>
+        <p class="small">Water cut and danger notice, in Arabic and English, sent by <b>Huawei Cloud Message &amp; SMS</b>.</p></div></div>
       <div id="rs-status" class="rs-status"></div>
-      <label class="fld">Fuite concernée<select id="rs-alert"></select></label>
+      <label class="fld">Leak<select id="rs-alert"></select></label>
       <div id="rs-body"></div>
     </section>
     <section class="card">
-      <h2>SMS déjà envoyés</h2>
+      <h2>SMS already sent</h2>
       <ul id="rs-hist" class="plain hist"></ul>
     </section>
   </main>
 
-  <!-- Huawei Cloud : ce que le cloud fait, montré par ses effets -->
+  <!-- Huawei Cloud: what the cloud does, shown by its effects -->
   <main id="tab-cloud" class="tab one">
     <section class="card">
-      <div class="row"><h2>De la fuite au SMS</h2><span id="trip-total" class="trip-total"></span></div>
+      <div class="row"><h2>From leak to SMS</h2><span id="trip-total" class="trip-total"></span></div>
       <p id="trip-sub" class="small muted"></p>
       <div id="trip" class="trip"></div>
     </section>
     <section class="card">
-      <h2>Salle de contrôle : 4 agents travaillent pour vous</h2>
+      <h2>Control room: 4 agents working for you</h2>
       <div id="agents" class="agents"></div>
-      <h3 class="feed-h">Fil d'activité</h3>
+      <h3 class="feed-h">Activity feed</h3>
       <ul id="feed" class="plain feed"></ul>
     </section>
     <div class="cloud-low">
-      <section class="card"><h2>Ce que le cloud a fait</h2><div id="cloud-grid" class="grid3"></div></section>
-      <section class="card mcard"><h2>Fiche du modèle</h2><div id="model-card"></div></section>
+      <section class="card"><h2>What the cloud did</h2><div id="cloud-grid" class="grid3"></div></section>
+      <section class="card mcard"><h2>Model card</h2><div id="model-card"></div></section>
     </div>
   </main>
 </div>
 
-<!-- Bannière d'alarme (fuite / casse reçue en direct) -->
+<!-- Alarm banner (leak / burst received live) -->
 <div id="alarm" class="alarm hidden">
   <svg class="ic"><use href="#i-drop"/></svg>
-  <div class="alarm-txt"><b id="alarm-title">CASSE DÉTECTÉE</b><span id="alarm-sub"></span></div>
-  <button id="alarm-open" class="alarm-b">Voir la zone</button>
-  <button id="alarm-mute" class="alarm-b ghost">Couper la sirène</button>
-  <button id="alarm-close" class="alarm-x" title="Fermer">✕</button>
+  <div class="alarm-txt"><b id="alarm-title">BURST DETECTED</b><span id="alarm-sub"></span></div>
+  <button id="alarm-open" class="alarm-b">Show the zone</button>
+  <button id="alarm-mute" class="alarm-b ghost">Mute the siren</button>
+  <button id="alarm-close" class="alarm-x" title="Close">✕</button>
 </div>
 
-<!-- Fenêtre de la zone de fuite -->
+<!-- Leak zone window -->
 <div id="zone" class="zone-wrap hidden">
   <div class="zone">
     <div class="zone-head" id="z-head"></div>
@@ -201,37 +201,37 @@
   </div>
 </div>
 
-<!-- Choisir l'équipe -->
+<!-- Choose the team -->
 <div id="team-modal" class="zone-wrap hidden">
   <div class="zone narrow">
     <div class="zone-head"><svg class="ic big"><use href="#i-wrench"/></svg><div><div class="z-kicker" id="tm-kicker"></div>
-      <h2>Choisir l'équipe qui intervient</h2></div><button class="ghost" data-close="team-modal">✕</button></div>
+      <h2>Choose the team to send</h2></div><button class="ghost" data-close="team-modal">✕</button></div>
     <div class="zone-body" id="tm-body"></div>
   </div>
 </div>
 
-<!-- Suivi de mission -->
+<!-- Mission tracking -->
 <div id="mission-modal" class="zone-wrap hidden">
   <div class="zone">
     <div class="zone-head" id="ms-head"></div>
     <div class="zone-body"><div class="ms-grid">
       <div class="ms-map"><div id="ms-live" class="ms-live"></div>
-        <div class="row small"><span class="muted" id="ms-maphint"></span><a id="ms-gdir" target="_blank" rel="noopener">Ouvrir l'itinéraire dans Google Maps ↗</a></div></div>
+        <div class="row small"><span class="muted" id="ms-maphint"></span><a id="ms-gdir" target="_blank" rel="noopener">Open the route in Google Maps ↗</a></div></div>
       <div class="ms-side" id="ms-side"></div>
     </div></div>
   </div>
 </div>
 
-<!-- SMS aux habitants -->
+<!-- Resident SMS -->
 <div id="sms-modal" class="zone-wrap hidden">
   <div class="zone narrow">
     <div class="zone-head"><svg class="ic big"><use href="#i-bell"/></svg><div><div class="z-kicker" id="sm-kicker"></div>
-      <h2>Prévenir les habitants de la zone par SMS</h2></div><button class="ghost" data-close="sms-modal">✕</button></div>
+      <h2>Warn the residents of the zone by SMS</h2></div><button class="ghost" data-close="sms-modal">✕</button></div>
     <div class="zone-body" id="sm-body"></div>
   </div>
 </div>
 
-<!-- Carte d'incident proposée par l'agent -->
+<!-- Incident card proposed by the agent -->
 <div id="inc" class="zone-wrap hidden">
   <div class="zone inc">
     <div class="zone-head" id="i-head"></div>
@@ -239,26 +239,26 @@
   </div>
 </div>
 
-<!-- Page d'une station -->
+<!-- Station page -->
 <aside id="drawer" class="drawer hidden">
   <div class="drawer-head"><svg class="ic"><use href="#i-station"/></svg><h2 id="d-title">Station</h2><button id="d-close" class="ghost">✕</button></div>
   <div id="d-state" class="small"></div>
   <div id="d-chart"></div>
   <div id="d-stats" class="small muted"></div>
-  <h3>Alertes liées</h3>
+  <h3>Related alerts</h3>
   <ul id="d-alerts" class="plain small"></ul>
-  <button id="d-locate" class="ghost">Voir sur la carte</button>
+  <button id="d-locate" class="ghost">Show on the map</button>
 </aside>
 
 <!-- Assistant -->
-<button id="chat-fab" class="fab" title="Assistant SABIL"><svg><use href="#i-chat"/></svg></button>
+<button id="chat-fab" class="fab" title="SABIL assistant"><svg><use href="#i-chat"/></svg></button>
 <section id="chat-panel" class="chat-panel hidden">
-  <div class="chat-head"><img src="/static/img/sabil-mark.png" alt=""><div><b>Assistant SABIL</b><div id="agent-mode" class="small">mode hors ligne</div></div>
+  <div class="chat-head"><img src="/static/img/sabil-mark.png" alt=""><div><b>SABIL assistant</b><div id="agent-mode" class="small">offline mode</div></div>
     <button id="chat-close" class="ghost">✕</button></div>
   <div id="chat"></div>
-  <div class="sugg"><button data-q="pourquoi la dernière alerte ?">Pourquoi la dernière alerte ?</button>
-    <button data-q="quelles vannes fermer ?">Quelles vannes fermer ?</button><button data-q="état des stations">État des stations</button></div>
-  <form id="chat-form"><input id="chat-in" placeholder="Posez une question…" autocomplete="off"><button class="primary">Envoyer</button></form>
+  <div class="sugg"><button data-q="why the last alert?">Why the last alert?</button>
+    <button data-q="which valves to close?">Which valves to close?</button><button data-q="station health">Station health</button></div>
+  <form id="chat-form"><input id="chat-in" placeholder="Ask a question…" autocomplete="off"><button class="primary">Send</button></form>
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>

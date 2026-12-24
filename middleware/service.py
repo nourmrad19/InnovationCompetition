@@ -26,7 +26,7 @@ LEAKS = ("burst", "growing_leak", "background_leak")
 STALE_S = 2 * 3600          # no reading for 2 h (4 slots) -> station flagged
 LOW_BATTERY_V = 3.5
 WEAK_RSSI_DBM = -115
-NOTE = "réseau de référence L-Town (BattLeDIM), placé sur Sousse pour la démo"
+NOTE = "L-Town reference network (BattLeDIM), placed on Sousse for the demo"
 STATE_KEY = "ltown:{}"       # database key of the saved monitor of a district
 DOWNGRADE_FRAMES = 8         # 4 h of a lower priority before an alert is lowered
 MAX_GAP = timedelta(days=7)  # after a longer silence the monitor learns the network again
@@ -322,11 +322,11 @@ class AquaLeakService:
         """Default work order text: where to go and which pipes to close."""
         cands = a["details"].get("candidates") or []
         if not cands:
-            return f"Vérifier l'événement '{a['cls']}' dans le secteur {a['district']}."
+            return f"Check the '{a['cls']}' event in district {a['district']}."
         iso = self.isolate(cands[0]["node"])
-        return (f"Aller au nœud {cands[0]['node']} (puis {', '.join(c['node'] for c in cands[1:])}). "
-                f"Pour isoler : fermer les conduites {', '.join(iso['close_pipes'])}. "
-                f"Confirmer à la tige d'écoute avant de creuser.")
+        return (f"Go to node {cands[0]['node']} (then {', '.join(c['node'] for c in cands[1:])}). "
+                f"To isolate: close pipes {', '.join(iso['close_pipes'])}. "
+                f"Confirm with a listening stick before digging.")
 
     def create_work_order(self, alert_id: int, team: str = "Team A", instructions: str = "") -> dict:
         with session() as s:
@@ -450,18 +450,18 @@ class AquaLeakService:
         for a in open_alerts:
             if _penalty(a.priority):
                 score -= _penalty(a.priority)
-                reasons.append(f"alerte n°{a.id} ({PRIO_FR.get(a.priority, a.priority)})")
+                reasons.append(f"alert #{a.id} ({PRIO_TEXT.get(a.priority, a.priority)})")
         bad = [x["station"] for x in self.station_status() if x["state"] not in ("ok", "no_data")]
         if bad:
             score -= round(30 * len(bad) / len(self.pipe.sensors))       # the share of stations counts
-            reasons.append(f"{len(bad)} station(s) à vérifier")
+            reasons.append(f"{len(bad)} station(s) to check")
         latest = cache.get(f"latest:{settings.district}", {})
         thr = self.monitors[settings.district].threshold if settings.district in self.monitors else self.pipe.threshold
         if latest.get("score", 0) > thr:
             score -= 10
-            reasons.append("score d'anomalie au-dessus du seuil")
+            reasons.append("anomaly score above the threshold")
         score = max(0, min(100, score))
-        level = "bon" if score >= 80 else "surveillé" if score >= 50 else "dégradé"
+        level = "good" if score >= 80 else "watch" if score >= 50 else "degraded"
         return {"score": score, "level": level, "reasons": reasons}
 
     # ---------------- leak zone pop-up: everything known about one alert ----------------
@@ -543,13 +543,13 @@ class AquaLeakService:
         sysd = {x["id"]: x for x in self.system()["services"]}
         sent = [n for n in notify.SENT if n["alert_id"] == alert_id]
         hw = [
-            {**sysd["iotda"], "what": f"Mesures des stations {', '.join('AQ-' + n for n in near)} reçues par IoTDA "
-                                      f"(pression, débit, vibration, batterie, signal)"},
-            {**sysd["dcs"], "what": "Dernières valeurs et alerte diffusées en direct au tableau de bord"},
-            {**sysd["modelarts"], "what": f"Détection (seuil {thr:.2f}), classification XGBoost, localisation par sensibilité"},
-            {**sysd["rds"], "what": f"Alerte n°{alert_id} et {len(rows)} mesures enregistrées"},
-            {**sysd["smn"], "what": f"{len(sent)} notification(s) SMS / e-mail envoyée(s)"},
-            {**sysd["maas"], "what": "Explication de l'alerte par l'assistant (bouton « Expliquer »)"},
+            {**sysd["iotda"], "what": f"Readings of stations {', '.join('AQ-' + n for n in near)} received by IoTDA "
+                                      f"(pressure, flow, vibration, battery, signal)"},
+            {**sysd["dcs"], "what": "Latest values and the alert pushed live to the dashboard"},
+            {**sysd["modelarts"], "what": f"Detection (threshold {thr:.2f}), XGBoost classification, sensitivity-based location"},
+            {**sysd["rds"], "what": f"Alert #{alert_id} and {len(rows)} readings stored"},
+            {**sysd["smn"], "what": f"{len(sent)} SMS / e-mail notification(s) sent"},
+            {**sysd["maas"], "what": "Alert explained by the assistant (“Explain” button)"},
         ]
         return {
             "alert": a, "now": now.isoformat() if now else None, "duration_h": round(duration_h, 1) if duration_h is not None else None,
@@ -597,23 +597,23 @@ class AquaLeakService:
         count = {"iotda": n[Reading], "rds": sum(n.values()), "dcs": events.last_seq(), "smn": len(notify.SENT),
                  "maas": int(cache.get("chat:n", 0)), "modelarts": n[Alert]}
         services = [
-            {"id": "iotda", "name": "IoTDA", "short": "IoTDA", "role": "Réception des mesures des stations",
+            {"id": "iotda", "name": "IoTDA", "short": "IoTDA", "role": "Receives the station readings",
              "cloud": bool(settings.iotda_endpoint),
-             "detail": (f"dernier message {iot_last}" if iot_last else "aucun message reçu")
-             + ("" if settings.iotda_endpoint else " (format IoTDA, envoi local)")},
-            {"id": "rds", "name": "RDS for PostgreSQL", "short": "RDS", "role": "Historique, alertes, ordres de travail",
-             "cloud": db.startswith("postgres"), "detail": "PostgreSQL" if db.startswith("postgres") else "SQLite local"},
-            {"id": "dcs", "name": "DCS for Redis", "short": "DCS", "role": "Dernières valeurs, état des stations",
-             "cloud": bool(settings.redis_url), "detail": "Redis" if settings.redis_url else "cache mémoire local"},
-            {"id": "smn", "name": "SMN", "short": "SMN", "role": "SMS et e-mails d'alerte",
+             "detail": (f"last message {iot_last}" if iot_last else "no message received")
+             + ("" if settings.iotda_endpoint else " (IoTDA format, sent locally)")},
+            {"id": "rds", "name": "RDS for PostgreSQL", "short": "RDS", "role": "History, alerts, work orders",
+             "cloud": db.startswith("postgres"), "detail": "PostgreSQL" if db.startswith("postgres") else "local SQLite"},
+            {"id": "dcs", "name": "DCS for Redis", "short": "DCS", "role": "Latest values, station state",
+             "cloud": bool(settings.redis_url), "detail": "Redis" if settings.redis_url else "local in-memory cache"},
+            {"id": "smn", "name": "SMN", "short": "SMN", "role": "Alert SMS and e-mails",
              "cloud": settings.notify_mode == "smn", "detail": "topic SMN" if settings.notify_mode == "smn" else "console"},
-            {"id": "maas", "name": "ModelArts Studio (MaaS)" if maas else f"LLM en ligne ({host})",
-             "short": "MaaS" if maas else host.split(".")[-2:][0].capitalize(), "role": "Assistant d'exploitation",
-             "cloud": llm and maas, "online": llm, "detail": settings.llm_model if llm else "mode hors ligne"},
+            {"id": "maas", "name": "ModelArts Studio (MaaS)", "short": "MaaS", "role": "Assistant d'exploitation",
+             "cloud": bool(settings.llm_base_url and settings.llm_api_key),
+             "detail": settings.llm_model if settings.llm_base_url and settings.llm_api_key else "mode hors ligne"},
             {"id": "modelarts", "name": "ModelArts", "short": "ModelArts", "role": "Modèles de détection et classification",
              "cloud": "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower(),
-             "detail": ("entraînés sur " + self.pipe.meta["trained_on"]) if "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower()
-             else "entraînés en local"},
+             "detail": ("trained on " + self.pipe.meta["trained_on"]) if "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower()
+             else "trained locally"},
         ]
         return {"services": [{**x, "count": count[x["id"]]} for x in services], "journey": journey, "model": model}
 
@@ -650,7 +650,7 @@ class AquaLeakService:
                 "stations": len(self.pipe.sensors), "model": self.pipe.meta.get("network")}
 
 
-PRIO_FR = {"critical": "critique", "high": "haute", "medium": "moyenne", "maintenance": "maintenance"}
+PRIO_TEXT = {"critical": "critical", "high": "high", "medium": "medium", "maintenance": "maintenance"}
 
 
 def _penalty(prio: str) -> int:

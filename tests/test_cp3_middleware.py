@@ -51,7 +51,7 @@ def test_burst_creates_critical_alert(client, burst_run):
 def test_feedback_workorder_and_kpis(client, burst_run):
     aid = burst_run[1][0]["id"]
     w = client.post("/api/workorders", json={"alert_id": aid}).json()
-    assert "fermer les conduites" in w["instructions"]
+    assert "close pipes" in w["instructions"]
     assert client.post(f"/api/alerts/{aid}/feedback", json={"verdict": "resolved"}).json()["status"] == "resolved"
     k = client.get("/api/kpis").json()
     assert k["confirmed_leaks"] >= 1 and k["notifications"]
@@ -103,7 +103,7 @@ def test_station_health_flags_from_iotda(client):
 def test_work_order_progress_resolves_alert(client, burst_run):
     aid = burst_run[1][0]["id"]
     client.post(f"/api/alerts/{aid}/feedback", json={"verdict": "confirmed"})
-    w = client.post("/api/workorders", json={"alert_id": aid, "team": "Équipe B"}).json()
+    w = client.post("/api/workorders", json={"alert_id": aid, "team": "Team B"}).json()
     assert client.patch(f"/api/workorders/{w['id']}", json={"status": "on_site"}).json()["status"] == "on_site"
     assert client.patch(f"/api/workorders/{w['id']}", json={"status": "done"}).json()["status"] == "done"
     assert client.get(f"/api/alerts/{aid}").json()["status"] == "resolved"
@@ -126,7 +126,7 @@ def test_notifications_and_cloud_status(client, burst_run):
 
 def test_network_health_and_water_lost(client, burst_run):
     h = client.get("/api/health/network").json()
-    assert 0 <= h["score"] <= 100 and h["level"] in ("bon", "surveillé", "dégradé")
+    assert 0 <= h["score"] <= 100 and h["level"] in ("good", "watch", "degraded")
     k = client.get("/api/kpis").json()
     assert k["health"]["score"] == h["score"] and k["water_lost_open_m3"] >= 0
 
