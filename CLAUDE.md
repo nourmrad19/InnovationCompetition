@@ -15,7 +15,7 @@
 Leak detection for a drinking-water network (L-Town, BattLeDIM benchmark: 782 nodes, 33 pressure sensors, 2 inlet
 meters, pump, tank). Stations report through Huawei IoTDA; the API averages reports into one frame per half-hour;
 `ai/ltown.py` (`LTownMonitor`) detects, classifies (6 classes), locates and follows leaks; alerts go to the SABIL
-dashboard (siren), SMN SMS and work orders; an ops agent (ModelArts Studio MaaS LLM + tools, offline fallback) answers
+dashboard (siren), SMN SMS and work orders; an ops agent (OpenAI-compatible LLM: ModelArts Studio MaaS or Groq open-source models, + tools, offline fallback) answers
 operators in French, Arabic or English. Results: blind 2019 test 9/19 leaks, 0 false alarms (docs/metrics-ltown.md).
 
 ## Map
@@ -29,7 +29,7 @@ operators in French, Arabic or English. Results: blind 2019 test 9/19 leaks, 0 f
 | `tests/` | `test_ltown_ai.py`, `test_ltown_service.py`, `test_cp3_middleware.py`, `test_cp4_agent.py`, `test_cp5_system.py`, `test_incident_agent.py` |
 
 ## Commands (Windows, project venv: `.venv\Scripts\python`, Python 3.12)
-- Run: `python -m uvicorn middleware.app:app --port 8000`, then `python -m middleware.replay --cls burst --url http://localhost:8000`
+- Run: `python -m uvicorn middleware.app:app --port 8000 --env-file .env` (`.env`: copy of `.env.example`), then `python -m middleware.replay --cls burst --url http://localhost:8000`
 - Real data demo: `python -m middleware.replay --scada 2019-01-05 --days 40 --url http://localhost:8000`
 - Tests: about 6 min in one process. To go faster run the 6 test files in parallel, one process each.
 - Local DB is `aqualeak.db` (SQLite, git-ignored). Delete it after a schema change.

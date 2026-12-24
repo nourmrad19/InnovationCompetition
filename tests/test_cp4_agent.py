@@ -74,7 +74,7 @@ def test_llm_tool_calling_loop(monkeypatch):
         "llm_base_url": "https://fake-maas/openai/v1", "llm_api_key": "k", "llm_model": "m"})())
     out = OpsAgent().chat("explain the last alert")
     assert out["mode"] == "llm" and out["tool_calls"][0]["tool"] == "explain_alert"
-    assert out["reply"] == "Burst confirmed by the tools."
+    assert out["reply"] == "Burst confirmed by the tools." and out["model"] == "m"
 
 
 def test_chat_endpoint(seeded):

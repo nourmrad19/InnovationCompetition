@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 
 import networkx as nx
 import numpy as np
@@ -574,6 +575,9 @@ class AquaLeakService:
     def system(self) -> dict:
         db = settings.database_url.split(":", 1)[0]
         iot_last = cache.get("iotda:last")
+        llm = bool(settings.llm_base_url and settings.llm_api_key)
+        host = urlparse(settings.llm_base_url).hostname or ""
+        maas = not llm or "modelarts" in host               # else an outside endpoint, e.g. api.groq.com -> "Groq"
         with session() as s:
             n = {m: s.scalar(select(func.count()).select_from(m)) for m in (Reading, Alert, WorkOrder)}
             leak = next((a for a in s.scalars(select(Alert).where(Alert.cls.in_(LEAKS)).order_by(Alert.id.desc()).limit(20))
@@ -603,9 +607,9 @@ class AquaLeakService:
              "cloud": bool(settings.redis_url), "detail": "Redis" if settings.redis_url else "cache mémoire local"},
             {"id": "smn", "name": "SMN", "short": "SMN", "role": "SMS et e-mails d'alerte",
              "cloud": settings.notify_mode == "smn", "detail": "topic SMN" if settings.notify_mode == "smn" else "console"},
-            {"id": "maas", "name": "ModelArts Studio (MaaS)", "short": "MaaS", "role": "Assistant d'exploitation",
-             "cloud": bool(settings.llm_base_url and settings.llm_api_key),
-             "detail": settings.llm_model if settings.llm_base_url and settings.llm_api_key else "mode hors ligne"},
+            {"id": "maas", "name": "ModelArts Studio (MaaS)" if maas else f"LLM en ligne ({host})",
+             "short": "MaaS" if maas else host.split(".")[-2:][0].capitalize(), "role": "Assistant d'exploitation",
+             "cloud": llm and maas, "online": llm, "detail": settings.llm_model if llm else "mode hors ligne"},
             {"id": "modelarts", "name": "ModelArts", "short": "ModelArts", "role": "Modèles de détection et classification",
              "cloud": "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower(),
              "detail": ("entraînés sur " + self.pipe.meta["trained_on"]) if "modelarts" in str(self.pipe.meta.get("trained_on", "")).lower()

@@ -252,7 +252,7 @@ async function loadSystem() {
 
   $("cloud-grid").innerHTML = s.services.map(x => `<div class="svc ${x.cloud ? "on" : ""}">
     <div class="svc-n">${int(x.count)}</div><b>${EFFECTS[x.id]}</b>
-    <div class="small muted">${esc(x.short)} · ${x.cloud ? "Huawei Cloud" : "en local"}</div></div>`).join("");
+    <div class="small muted">${esc(x.short)} · ${x.cloud ? "Huawei Cloud" : x.online ? "en ligne" : "en local"}</div></div>`).join("");
   const m = s.model;
   $("model-card").innerHTML = `<div class="mc-big">${m.found} <small>/ ${m.leaks}</small></div>
     <div class="small">fuites trouvées lors du test à l'aveugle sur toute l'année 2019</div>
@@ -439,7 +439,7 @@ async function ask(q) {
   say("me", q);
   const r = await post("/api/agent/chat", {message:q, history});
   history.push({role:"user", content:q}, {role:"assistant", content:r.reply});
-  $("agent-mode").textContent = r.mode === "llm" ? "ModelArts Studio (MaaS)" : "mode hors ligne";
+  $("agent-mode").textContent = r.mode === "llm" ? `en ligne · ${r.model}` : "mode hors ligne";
   say("bot", r.reply + (r.note ? `\n(${r.note})` : ""), r.tool_calls);
   refresh();
 }
@@ -627,7 +627,7 @@ async function openZone(id) {
 
     <section><h3>Chaîne Huawei Cloud de cette alerte</h3>
       <div class="hwchain">${c.huawei.map(h => `<div class="hwstep ${h.cloud ? "on" : ""}"><div class="row"><b>${esc(h.short || h.name)}</b>
-        <span class="tag ${h.cloud ? "hw-on" : ""}">${h.cloud ? "Huawei Cloud" : "Local"}</span></div>
+        <span class="tag ${h.cloud ? "hw-on" : ""}">${h.cloud ? "Huawei Cloud" : h.online ? "En ligne" : "Local"}</span></div>
         <div class="small">${esc(h.what)}</div><div class="small muted">${esc(h.detail)}</div></div>`).join('<i class="arr">→</i>')}</div>
     </section>
 

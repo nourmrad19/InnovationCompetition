@@ -41,7 +41,7 @@ contain 33 real benchmark leaks of 5 to 35 m3/h.
 | Follow | A known leak that grows updates the same alert; a repair closes it; the next leak is still seen |
 | Act | Alerts with siren, SMN SMS, work orders with valve plan, operator feedback |
 | Respond | Incident agent: on a new leak it checks stations, recent operations, nearby sensors and past alerts, decides raise / hold / lower with the reason, proposes the work order and SMS (sent only after the operator approves), then follows the work order until the pressure recovers or reopens the alert |
-| Explain | Ops agent (ModelArts Studio MaaS LLM + tools) answers in French, Arabic or English |
+| Explain | Ops agent (ModelArts Studio MaaS or Groq open-source LLM + tools, offline fallback) answers in French, Arabic or English |
 
 **Measured results** ([docs/metrics-ltown.md](docs/metrics-ltown.md)): in the blind 2019 test, 9 of 19 new leaks found with no false alarm,
 best candidate 26 m from the leak (median). The current version, improved after that test, finds 11 of 19 with one false alarm.

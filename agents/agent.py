@@ -3,6 +3,8 @@
 LLM mode   : any OpenAI-compatible chat endpoint with tool calling. On Huawei Cloud use
              ModelArts Studio (MaaS): LLM_BASE_URL=https://api-ap-southeast-1.modelarts-maas.com/openai/v1
              LLM_API_KEY=<MaaS API key>  LLM_MODEL=<model name shown in MaaS>
+             Open-source models on Groq: LLM_BASE_URL=https://api.groq.com/openai/v1
+             LLM_API_KEY=<Groq key>  LLM_MODEL=openai/gpt-oss-120b (or llama-3.3-70b-versatile)
 Offline    : no key configured (or the LLM is unreachable) -> a small rule-based router uses
              the same tools, so demos and tests never depend on network access.
 
@@ -58,7 +60,7 @@ class OpsAgent:
                 m = r.json()["choices"][0]["message"]
                 calls = m.get("tool_calls") or []
                 if not calls:
-                    return {"reply": m.get("content", ""), "tool_calls": trace, "mode": "llm"}
+                    return {"reply": m.get("content") or "", "tool_calls": trace, "mode": "llm", "model": settings.llm_model}
                 msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
                 for c in calls:
                     name = c["function"]["name"]
@@ -70,7 +72,8 @@ class OpsAgent:
                     trace.append({"tool": name, "args": args})
                     msgs.append({"role": "tool", "tool_call_id": c["id"],
                                  "content": json.dumps(result, default=str)[:6000]})
-        return {"reply": "I could not finish within the step limit.", "tool_calls": trace, "mode": "llm"}
+        return {"reply": "I could not finish within the step limit.", "tool_calls": trace, "mode": "llm",
+                "model": settings.llm_model}
 
     # ------------------------------------------------------------------ offline router
     def _offline(self, message: str) -> dict:
